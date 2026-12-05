@@ -8,6 +8,7 @@ import { main } from "../src/cli.js";
 import { runHook } from "../src/hook/entry.js";
 import { spawnMasked } from "../src/commands/run.js";
 import { remoteCatLine, remoteTarget } from "../src/commands/keys.js";
+import { jlistLine, nodeBinDir, parseJlist } from "../src/commands/pm2env.js";
 import { Writable } from "node:stream";
 
 type Payload = Record<string, unknown>;
@@ -211,5 +212,40 @@ describe("keys over ssh", () => {
     const { dir, home } = fixture();
     const r = await runner(dir, home)("keys", "package.json", "--sudo-user", "w");
     expect(r.exitCode).toBe(2);
+  });
+});
+
+describe("pm2-env", () => {
+  it("builds the jlist line with the pm2's Node bin first on PATH", () => {
+    expect(nodeBinDir("/n/v9/lib/node_modules/pm2/bin/pm2")).toBe("/n/v9/bin");
+    expect(nodeBinDir("/n/v9/bin/pm2")).toBe("/n/v9/bin");
+    expect(nodeBinDir("pm2")).toBeUndefined();
+    expect(jlistLine()).toBe("pm2 jlist");
+    expect(jlistLine(undefined, "wapuser")).toBe('sudo -n -u wapuser env PATH="$PATH" pm2 jlist');
+    expect(jlistLine("/n/v9/bin/pm2", "w")).toBe('sudo -n -u w env PATH=/n/v9/bin:"$PATH" /n/v9/bin/pm2 jlist');
+  });
+  it("parses jlist after pm2 warnings, old flattened pm2_env too", () => {
+    const apps = parseJlist(`>>>> In-memory PM2 is out-of-date\n[{"pm_id":0,"name":"a","pm2_env":{"status":"online","env":{"X":"1"}}},{"pm_id":1,"name":"b","pm2_env":{"status":"stopped","Y":"2","pm_id":1}}]`);
+    expect(apps.map((a) => [a.name, a.status, Object.keys(a.env)])).toEqual([["a", "online", ["X"]], ["b", "stopped", ["Y"]]]);
+    expect(() => parseJlist("not json")).toThrow(/no JSON/);
+  });
+  it("lists apps and an app's names and shapes, never the values", async () => {
+    const { dir, home } = fixture();
+    const bin = join(dir, "node", "bin");
+    mkdirSync(bin, { recursive: true });
+    const list = [{ pm_id: 0, name: "email-service", pm2_env: { status: "online", env: { NODE_ENV: "production", SMTP_PASSWORD: FAKE_PW, API_TOKEN: FAKE_TOKEN } } }];
+    writeFileSync(join(bin, "pm2"), `#!/bin/sh\necho '${JSON.stringify(list)}'\n`, { mode: 0o755 });
+    const run = runner(dir, home);
+    const apps = await run("pm2-env", "--pm2", join(bin, "pm2"));
+    expect(apps.exitCode).toBe(0);
+    expect(apps.stdout).toContain("email-service");
+    expect(apps.stdout).toContain("--app <name>");
+    const keys = await run("pm2-env", "--pm2", join(bin, "pm2"), "--app", "email-service");
+    expect(keys.stdout).toContain("SMTP_PASSWORD");
+    expect(keys.stdout).toContain("production");
+    for (const s of SECRETS) expect(apps.stdout + keys.stdout + keys.stderr).not.toContain(s);
+    const missing = await run("pm2-env", "--pm2", join(bin, "pm2"), "--app", "nope");
+    expect(missing.exitCode).not.toBe(0);
+    expect(missing.stdout + missing.stderr).toContain("no pm2 app 'nope'");
   });
 });
