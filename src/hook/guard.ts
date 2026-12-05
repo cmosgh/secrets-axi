@@ -309,11 +309,13 @@ function runChild(cmd: SimpleCommand, programIndex: number): SimpleCommand | und
 function isFetch(cmd: SimpleCommand, programIndex: number, policy: Policy): string | undefined {
   const words = cmd.tokens.slice(programIndex).map((t) => t.text);
   const positional = words.filter((w) => !w.startsWith("-"));
+  // `node /path/to/pm2/bin/pm2 jlist`: the script is the program.
+  if (JS_RUNTIMES.has(positional[0]?.replace(/^.*\//, "") ?? "") && positional[1]?.includes("/")) positional.shift();
   for (const spec of policy.fetchCommands) {
     const parts = spec.split(/\s+/);
     const need = parts.filter((p) => !p.startsWith("-"));
     const flags = parts.filter((p) => p.startsWith("-"));
-    const first = positional[0]?.replace(/^.*\//, "");
+    const first = positional[0]?.replace(/^.*\//, "").replace(/\.[cm]?js$/, "");
     if (first !== need[0]) continue;
     // Global options with values (`aws --profile x ssm ...`) sit between: the subcommand words must appear in order, not adjacent.
     let at = 1;
@@ -329,6 +331,8 @@ function isFetch(cmd: SimpleCommand, programIndex: number, policy: Policy): stri
   }
   return undefined;
 }
+
+const JS_RUNTIMES = new Set(["node", "nodejs", "bun"]);
 
 const COPIERS = new Set(["cp", "mv", "install", "ln"]);
 
@@ -430,6 +434,11 @@ function sshRemote(cmd: SimpleCommand, programIndex: number): { host: string; li
 }
 
 /** The `-u <user>` of a `sudo` wrapper in a simple command, if any. */
+/** An explicit pm2 path in the command (`/x/bin/pm2`, `/x/pm2/bin/pm2`), if any. */
+function pm2Script(cmd: SimpleCommand): string | undefined {
+  return cmd.tokens.map((t) => t.text).find((w) => w.includes("/") && /\/pm2(\.[cm]?js)?$/.test(w));
+}
+
 function sudoUser(cmd: SimpleCommand): string | undefined {
   const words = cmd.tokens.map((t) => t.text);
   const at = words.indexOf("sudo");
@@ -457,6 +466,8 @@ function bash(call: ToolCall, policy: Policy, home: string | undefined): Decisio
   let denialHost: string | undefined;
   // `sudo -u <user>` of the remote reader: the Hint reads the file as that user too.
   let denialSudo: string | undefined;
+  // The pm2 script path the reader ran (`node /x/pm2/bin/pm2 jlist`), carried into the `pm2-env` Hint.
+  let denialPm2: string | undefined;
   const rewrites: Array<{ at: number; insert: string }> = [];
 
   for (const outer of commands) {
@@ -469,10 +480,11 @@ function bash(call: ToolCall, policy: Policy, home: string | undefined): Decisio
         if (!verdict) continue;
         readers.push(outer);
         if (!denial) {
-          if ("hits" in verdict) {
+          if ("hits" in verdict || verdict.fetch.startsWith("pm2 ")) {
             denialHost = remote.host;
             denialSudo = sudoUser(inner);
           }
+          denialPm2 = pm2Script(inner);
           denial =
             "hits" in verdict
               ? { kind: "deny", rule: `secretFiles:${verdict.hits[0]!.pattern}`, file: verdict.hits[0]!.path, hint: "" }
@@ -500,7 +512,11 @@ function bash(call: ToolCall, policy: Policy, home: string | undefined): Decisio
     }
     if (verdict) {
       readers.push(outer);
-      if (!denial) denial = { kind: "deny", rule: `fetchCommands:${verdict.fetch}`, hint: "" };
+      if (!denial) {
+        denial = { kind: "deny", rule: `fetchCommands:${verdict.fetch}`, hint: "" };
+        denialSudo = sudoUser(cmd);
+        denialPm2 = pm2Script(cmd);
+      }
       continue;
     }
     const search = RECURSIVE_SEARCH[prog.name];
@@ -519,7 +535,13 @@ function bash(call: ToolCall, policy: Policy, home: string | undefined): Decisio
 
   if (denial && denial.kind === "deny") {
     const run = `secrets-axi run ${envFileFlags(envReads, policy)}-- ${runTarget(command, commands, readers)}`;
-    if (denial.rule.startsWith("fetchCommands:")) {
+    const pm2Spec = denial.rule.startsWith("fetchCommands:pm2 ") ? denial.rule.slice("fetchCommands:".length) : undefined;
+    const pm2Dump = denial.file !== undefined && /^dump\.pm2/.test(basename(denial.file));
+    if (pm2Spec || pm2Dump) {
+      const args = [denialHost, denialSudo && `--sudo-user ${denialSudo}`, denialPm2 && `--pm2 ${quote(denialPm2)}`].filter(Boolean).join(" ");
+      const what = pm2Spec ? `\`${pm2Spec}\` prints` : `${denial.file} holds`;
+      denial.hint = `${what} every pm2 app's environment, secrets included. Run \`secrets-axi pm2-env${args ? ` ${args}` : ""}\` for apps, then \`--app <name>\` for variable names, shapes and Reveal Key values`;
+    } else if (denial.rule.startsWith("fetchCommands:")) {
       const spec = denial.rule.slice("fetchCommands:".length);
       const aws = spec.startsWith("aws ");
       const keychain = spec === "security find-generic-password" ? keychainSpec(readers[0]!, command) : undefined;

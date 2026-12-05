@@ -4,8 +4,8 @@ export const DESCRIPTION =
   "Secrets guard for agents - denies reads of .env and credential files and secret-fetching CLIs with the right command instead, runs commands with secrets injected and output masked, lists variable names and shapes without values. Use `secrets-axi run -- <cmd>` instead of sourcing .env.";
 
 export const TOP_HELP = `usage: secrets-axi [command] [args] [flags]
-commands[8]:
-  (none)=secrets overview of this repository, run, keys, set, unset, check, policy, setup (hooks for Claude Code and Codex)
+commands[9]:
+  (none)=secrets overview of this repository, run, keys, pm2-env, set, unset, check, policy, setup (hooks for Claude Code and Codex)
 flags[3]:
   --json (anywhere), --help, -v/-V/--version
 examples:

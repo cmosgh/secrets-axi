@@ -3,6 +3,7 @@ import { checkCommand, CHECK_HELP } from "./commands/check.js";
 import { SET_HELP, setCommand, UNSET_HELP, unsetCommand } from "./commands/edit.js";
 import { homeCommand } from "./commands/home.js";
 import { keysCommand, KEYS_HELP } from "./commands/keys.js";
+import { pm2EnvCommand, PM2_ENV_HELP } from "./commands/pm2env.js";
 import { policyCommand, POLICY_HELP } from "./commands/policy.js";
 import { runCommand, RUN_HELP } from "./commands/run.js";
 import { setupCommand, SETUP_HELP } from "./commands/setup.js";
@@ -17,6 +18,7 @@ export { DESCRIPTION, TOP_HELP };
 const COMMAND_HELP: Record<string, string> = {
   run: RUN_HELP,
   keys: KEYS_HELP,
+  "pm2-env": PM2_ENV_HELP,
   set: SET_HELP,
   unset: UNSET_HELP,
   check: CHECK_HELP,
@@ -87,6 +89,7 @@ export async function main(options: MainOptions = {}): Promise<void> {
       commands: {
         run: command("run", runCommand, ctx),
         keys: command("keys", keysCommand, ctx),
+        "pm2-env": command("pm2-env", pm2EnvCommand, ctx),
         set: command("set", setCommand, ctx),
         unset: command("unset", unsetCommand, ctx),
         check: command("check", checkCommand, ctx),
@@ -97,7 +100,7 @@ export async function main(options: MainOptions = {}): Promise<void> {
       getCommandHelp: (name) => COMMAND_HELP[name],
       renderUnknownCommand: (name) =>
         `${renderErrorOutput(`unknown command '${name}'`, "VALIDATION_ERROR", [
-          "commands: run, keys, set, unset, check, policy, setup (no command = secrets overview)",
+          "commands: run, keys, pm2-env, set, unset, check, policy, setup (no command = secrets overview)",
           "Run `secrets-axi --help` for examples",
         ])}\n`,
       formatError,

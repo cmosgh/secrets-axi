@@ -308,6 +308,33 @@ describe("Bash over ssh", () => {
   });
 });
 
+describe("pm2 environments", () => {
+  it.each([
+    "pm2 jlist",
+    "pm2 prettylist | head",
+    "pm2 env 3",
+    "pm2 show email-service",
+    "pm2 describe 0",
+    "npx pm2 info api",
+    "node /home/w/.nvm/versions/node/v9.9.0/lib/node_modules/pm2/bin/pm2 jlist",
+    "ssh prod1 'sudo -n -u wapuser env PATH=/n/bin:/usr/bin:/bin node /n/lib/node_modules/pm2/bin/pm2 jlist'",
+    "ssh prod1 cat /home/wapuser/.pm2/dump.pm2",
+    "cat ~/.pm2/dump.pm2.bak",
+  ])("denies %s", (command) => {
+    expect(bash(command).kind).toBe("deny");
+  });
+  it("points the Hint at pm2-env with the host, sudo user and pm2 path", () => {
+    const remote = bash("ssh prod1 'sudo -n -u wapuser env PATH=/n/bin:/usr/bin node /n/lib/node_modules/pm2/bin/pm2 jlist'") as { rule: string; hint: string };
+    expect(remote.rule).toBe("fetchCommands:pm2 jlist");
+    expect(remote.hint).toContain("`secrets-axi pm2-env prod1 --sudo-user wapuser --pm2 /n/lib/node_modules/pm2/bin/pm2`");
+    expect((bash("pm2 env 3") as { hint: string }).hint).toContain("`secrets-axi pm2-env` for apps");
+    expect((bash("ssh prod1 cat /home/w/.pm2/dump.pm2") as { hint: string }).hint).toContain("`secrets-axi pm2-env prod1`");
+  });
+  it.each(["pm2 ls", "pm2 logs api --lines 50", "pm2 restart api --update-env", "pm2 start ecosystem.config.js --env production", "ssh prod1 pm2 status", "secrets-axi pm2-env prod1 --app api", "node scripts/env-check.js"])("passes %s", (command) => {
+    expect(bash(command).kind).toBe("pass");
+  });
+});
+
 describe("Bash Secret Fetch", () => {
   it.each([
     ["aws secretsmanager get-secret-value --secret-id prod/db", "prod/db"],
