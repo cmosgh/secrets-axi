@@ -330,6 +330,24 @@ describe("pm2 environments", () => {
     expect((bash("pm2 env 3") as { hint: string }).hint).toContain("`secrets-axi pm2-env` for apps");
     expect((bash("ssh prod1 cat /home/w/.pm2/dump.pm2") as { hint: string }).hint).toContain("`secrets-axi pm2-env prod1`");
   });
+  it("looks past Node options with values to the pm2 script", () => {
+    expect(bash("node --require ./monitor.cjs /opt/node/lib/node_modules/pm2/bin/pm2 jlist").kind).toBe("deny");
+    expect(bash("node --max-old-space-size 512 -r x.cjs /opt/pm2/bin/pm2 env 0").kind).toBe("deny");
+  });
+  it("keeps exact-name matching for custom .js fetch entries", () => {
+    const policy = { ...BUILTIN, fetchCommands: [...BUILTIN.fetchCommands, "fetch-secret.js read"] };
+    expect(decide(call("Bash", { command: "./bin/fetch-secret.js read db" }), policy, { home: HOME }).kind).toBe("deny");
+  });
+  it("keeps the pm2 path and sudo user of a read inside bash -lc", () => {
+    const d = bash(`sudo -n -u w bash -lc "node /n/lib/node_modules/pm2/bin/pm2 jlist"`) as { hint: string };
+    expect(d.hint).toContain("`secrets-axi pm2-env --sudo-user w --pm2 /n/lib/node_modules/pm2/bin/pm2`");
+  });
+  it("routes Read and Grep of dump.pm2 to pm2-env", () => {
+    const read = guard("Read", { file_path: "/home/u/.pm2/dump.pm2" }) as { kind: string; hint: string };
+    expect(read.kind).toBe("deny");
+    expect(read.hint).toContain("`secrets-axi pm2-env`");
+    expect((guard("Grep", { pattern: "TOKEN", path: "/home/u/.pm2/dump.pm2" }) as { hint: string }).hint).toContain("`secrets-axi pm2-env`");
+  });
   it.each(["pm2 ls", "pm2 logs api --lines 50", "pm2 restart api --update-env", "pm2 start ecosystem.config.js --env production", "ssh prod1 pm2 status", "secrets-axi pm2-env prod1 --app api", "node scripts/env-check.js"])("passes %s", (command) => {
     expect(bash(command).kind).toBe("pass");
   });

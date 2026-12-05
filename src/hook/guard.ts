@@ -78,6 +78,7 @@ function fileTool(call: ToolCall, policy: Policy, home: string | undefined): Dec
 }
 
 function readHint(file: string): string {
+  if (PM2_DUMP.test(basename(file))) return pm2Hint(`${file} holds`, "");
   return `${file} is a Secret File - its values must not enter the transcript. Run \`secrets-axi keys ${quote(file)}\` for its variable names and shapes, or \`secrets-axi run -- <command>\` to run something with it loaded`;
 }
 
@@ -308,15 +309,21 @@ function runChild(cmd: SimpleCommand, programIndex: number): SimpleCommand | und
 
 function isFetch(cmd: SimpleCommand, programIndex: number, policy: Policy): string | undefined {
   const words = cmd.tokens.slice(programIndex).map((t) => t.text);
-  const positional = words.filter((w) => !w.startsWith("-"));
-  // `node /path/to/pm2/bin/pm2 jlist`: the script is the program.
-  if (JS_RUNTIMES.has(positional[0]?.replace(/^.*\//, "") ?? "") && positional[1]?.includes("/")) positional.shift();
+  let positional = words.filter((w) => !w.startsWith("-"));
+  // `node [opts] /path/to/pm2/bin/pm2 jlist`: the script is the program.
+  if (JS_RUNTIMES.has(words[0]!.replace(/^.*\//, ""))) {
+    let i = 1;
+    while (i < words.length && words[i]!.startsWith("-")) i += RUNTIME_VALUED.has(words[i]!) ? 2 : 1;
+    if (i < words.length && words[i]!.includes("/")) positional = words.slice(i).filter((w) => !w.startsWith("-"));
+  }
+  const name = positional[0]?.replace(/^.*\//, "");
+  const bare = name?.replace(/\.[cm]?js$/, "");
   for (const spec of policy.fetchCommands) {
     const parts = spec.split(/\s+/);
     const need = parts.filter((p) => !p.startsWith("-"));
     const flags = parts.filter((p) => p.startsWith("-"));
-    const first = positional[0]?.replace(/^.*\//, "").replace(/\.[cm]?js$/, "");
-    if (first !== need[0]) continue;
+    // Exact name first, so a custom `fetch-secret.js read` entry still matches.
+    if (name !== need[0] && bare !== need[0]) continue;
     // Global options with values (`aws --profile x ssm ...`) sit between: the subcommand words must appear in order, not adjacent.
     let at = 1;
     const inOrder = need.slice(1).every((n) => {
@@ -333,6 +340,8 @@ function isFetch(cmd: SimpleCommand, programIndex: number, policy: Policy): stri
 }
 
 const JS_RUNTIMES = new Set(["node", "nodejs", "bun"]);
+/** Runtime options that take a separate value (`node --require x.cjs script`). */
+const RUNTIME_VALUED = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--input-type", "--env-file", "--title", "--inspect-port", "--stack-size", "--max-old-space-size", "--preload", "--config", "--cwd"]);
 
 const COPIERS = new Set(["cp", "mv", "install", "ln"]);
 
@@ -391,7 +400,7 @@ function judge(
   cwd: string,
   home: string | undefined,
   depth = 0,
-): { hits: ReturnType<typeof secretTokens> } | { fetch: string } | undefined {
+): { hits: ReturnType<typeof secretTokens> } | { fetch: string; reader: SimpleCommand } | undefined {
   const resolved = resolveChild(outer);
   if (!resolved) return undefined;
   const { cmd, prog } = resolved;
@@ -408,7 +417,7 @@ function judge(
   const hits = secretTokens(cmd, policy, cwd, home, prog.name);
   if (hits.length > 0) return consumes(cmd, prog.index, prog.name, hits, policy, cwd) ? undefined : { hits };
   const fetch = isFetch(cmd, prog.index, policy);
-  return fetch ? { fetch } : undefined;
+  return fetch ? { fetch, reader: cmd } : undefined;
 }
 
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
@@ -434,6 +443,12 @@ function sshRemote(cmd: SimpleCommand, programIndex: number): { host: string; li
 }
 
 /** The `-u <user>` of a `sudo` wrapper in a simple command, if any. */
+const PM2_DUMP = /^dump\.pm2/;
+
+function pm2Hint(what: string, args: string): string {
+  return `${what} every pm2 app's environment, secrets included. Run \`secrets-axi pm2-env${args ? ` ${args}` : ""}\` for apps, then \`--app <name>\` for variable names, shapes and Reveal Key values`;
+}
+
 /** An explicit pm2 path in the command (`/x/bin/pm2`, `/x/pm2/bin/pm2`), if any. */
 function pm2Script(cmd: SimpleCommand): string | undefined {
   return cmd.tokens.map((t) => t.text).find((w) => w.includes("/") && /\/pm2(\.[cm]?js)?$/.test(w));
@@ -482,9 +497,9 @@ function bash(call: ToolCall, policy: Policy, home: string | undefined): Decisio
         if (!denial) {
           if ("hits" in verdict || verdict.fetch.startsWith("pm2 ")) {
             denialHost = remote.host;
-            denialSudo = sudoUser(inner);
+            denialSudo = ("reader" in verdict ? sudoUser(verdict.reader) : undefined) ?? sudoUser(inner);
           }
-          denialPm2 = pm2Script(inner);
+          denialPm2 = "reader" in verdict ? pm2Script(verdict.reader) : undefined;
           denial =
             "hits" in verdict
               ? { kind: "deny", rule: `secretFiles:${verdict.hits[0]!.pattern}`, file: verdict.hits[0]!.path, hint: "" }
@@ -514,8 +529,8 @@ function bash(call: ToolCall, policy: Policy, home: string | undefined): Decisio
       readers.push(outer);
       if (!denial) {
         denial = { kind: "deny", rule: `fetchCommands:${verdict.fetch}`, hint: "" };
-        denialSudo = sudoUser(cmd);
-        denialPm2 = pm2Script(cmd);
+        denialSudo = sudoUser(verdict.reader) ?? sudoUser(cmd);
+        denialPm2 = pm2Script(verdict.reader);
       }
       continue;
     }
@@ -536,11 +551,10 @@ function bash(call: ToolCall, policy: Policy, home: string | undefined): Decisio
   if (denial && denial.kind === "deny") {
     const run = `secrets-axi run ${envFileFlags(envReads, policy)}-- ${runTarget(command, commands, readers)}`;
     const pm2Spec = denial.rule.startsWith("fetchCommands:pm2 ") ? denial.rule.slice("fetchCommands:".length) : undefined;
-    const pm2Dump = denial.file !== undefined && /^dump\.pm2/.test(basename(denial.file));
+    const pm2Dump = denial.file !== undefined && PM2_DUMP.test(basename(denial.file));
     if (pm2Spec || pm2Dump) {
       const args = [denialHost, denialSudo && `--sudo-user ${denialSudo}`, denialPm2 && `--pm2 ${quote(denialPm2)}`].filter(Boolean).join(" ");
-      const what = pm2Spec ? `\`${pm2Spec}\` prints` : `${denial.file} holds`;
-      denial.hint = `${what} every pm2 app's environment, secrets included. Run \`secrets-axi pm2-env${args ? ` ${args}` : ""}\` for apps, then \`--app <name>\` for variable names, shapes and Reveal Key values`;
+      denial.hint = pm2Hint(pm2Spec ? `\`${pm2Spec}\` prints` : `${denial.file} holds`, args);
     } else if (denial.rule.startsWith("fetchCommands:")) {
       const spec = denial.rule.slice("fetchCommands:".length);
       const aws = spec.startsWith("aws ");
