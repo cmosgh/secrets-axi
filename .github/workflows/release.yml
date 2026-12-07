@@ -1,12 +1,11 @@
 name: Release
 
-# Stages a release on npm via Trusted Publishing (OIDC): no npm token is stored
-# anywhere. CI can only STAGE - a maintainer approves with 2FA before the
-# version becomes public, so a compromised repository cannot publish on its own.
+# Publishes a release on npm via Trusted Publishing (OIDC): no npm token is stored
+# anywhere. Only a v* tag can publish: the `npm` environment accepts v* tags only, the
+# npm trusted publisher is bound to that environment, and a tag ruleset lets only
+# repository admins create, move or delete v* tags.
 #
-#   1. npm version patch && git push --follow-tags     (this workflow stages it)
-#   2. npm stage list secrets-axi                            (needs npm >= 12)
-#   3. npm stage approve <stage-id>                     (prompts for 2FA)
+#   npm version patch && git push --follow-tags     (this workflow publishes it)
 #
 # The github-release job also publishes a GitHub release with generated notes.
 on:
@@ -18,8 +17,9 @@ permissions:
   id-token: write # required for npm trusted publishing
 
 jobs:
-  stage:
+  publish:
     runs-on: ubuntu-latest
+    environment: npm
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -54,26 +54,15 @@ jobs:
       # npm shows this README, so the "Other AXI tools" links must point at npm, not GitHub.
       - if: steps.registry.outputs.published == 'false'
         run: node scripts/readme-npm-links.mjs
-      # `npm stage` needs npm >= 12
+      # trusted publishing needs npm >= 11.5
       - if: steps.registry.outputs.published == 'false'
         run: npm install -g npm@latest
       - if: steps.registry.outputs.published == 'false'
-        run: npm stage publish
-      - if: steps.registry.outputs.published == 'false'
-        name: How to approve
-        run: |
-          {
-            echo "### Staged, not yet public"
-            echo "Approve with 2FA to publish:"
-            echo '```sh'
-            echo "npm stage list secrets-axi"
-            echo "npm stage approve <stage-id>"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: npm publish --provenance
 
   # Separate job so only this step can write to the repository; the npm job keeps read-only contents.
   github-release:
-    needs: stage
+    needs: publish
     runs-on: ubuntu-latest
     permissions:
       contents: write
