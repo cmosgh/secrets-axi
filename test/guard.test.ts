@@ -274,6 +274,11 @@ describe("Bash reads", () => {
     expect(bash("cat '**/*-e2e/**'").kind).toBe("deny");
     expect(bash("rg --iglob '*/**' TOKEN").kind).not.toBe("pass");
     expect(bash("rg --glob '*/**' TOKEN").kind).not.toBe("pass");
+    // After `--` or as a redirection target the word is a file, whatever precedes it.
+    expect(bash("cat -- --test-glob .env").kind).toBe("deny");
+    expect(bash("cat -- --test-glob=.env").kind).toBe("deny");
+    expect(bash("tee -- --test-glob < .env").kind).toBe("deny");
+    expect(bash("tool --test-glob < .env").kind).toBe("deny");
   });
 
   it("a consumer that takes the file only as its flag value does not excuse other reads", () => {

@@ -158,6 +158,7 @@ const NAMED_GLOB_EQ = /^--[A-Za-z][\w-]*-glob=/;
 function secretTokens(cmd: SimpleCommand, policy: Policy, cwd: string, home: string | undefined, program: string | undefined): Array<{ token: Token; path: string; pattern: string }> {
   const hits: Array<{ token: Token; path: string; pattern: string }> = [];
   const patterns = program ? searchPatterns(cmd, program) : new Set<Token>();
+  const endOfOptions = cmd.tokens.findIndex((t) => t.text === "--" && !t.redirect);
   for (const [i, token] of cmd.tokens.entries()) {
     // `>> .env` writes the file; nothing of it reaches the transcript.
     if (token.output) continue;
@@ -171,8 +172,12 @@ function secretTokens(cmd: SimpleCommand, policy: Policy, cwd: string, home: str
     // The value of an exclusion names what is NOT read: `--exclude=X`, `--ignore X`, `-g '!X'` (a plain `-g X` includes).
     if (exclusionValue(token.text, cmd.tokens[i - 1]?.text) !== undefined) continue;
     // `--test-glob X`, `--exclude-glob=X`: a named *-glob option classifies paths by pattern. A searcher's plain
-    // `--glob`/`--iglob`/`-g` selects files it reads, so those still count.
-    if (NAMED_GLOB.test(cmd.tokens[i - 1]?.text ?? "") || NAMED_GLOB_EQ.test(token.text)) continue;
+    // `--glob`/`--iglob`/`-g` selects files it reads, so those still count. Only real options: never a redirection
+    // target, never after `--`.
+    if (!token.redirect && (endOfOptions < 0 || i < endOfOptions)) {
+      const prev = cmd.tokens[i - 1];
+      if ((prev && !prev.redirect && NAMED_GLOB.test(prev.text)) || NAMED_GLOB_EQ.test(token.text)) continue;
+    }
     // Git exclude pathspecs (`:!x`, `:^x`, `:(exclude)x`) name what is not read, like `--exclude`.
     if (program === "git" && /^:(!|\^|\([^)]*\bexclude\b[^)]*\))/.test(token.text)) continue;
     // Git expands a pathspec like `'scripts/**'` itself, over tracked files; an all-wildcard name targets no Secret File.
