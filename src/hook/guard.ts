@@ -158,7 +158,9 @@ const NAMED_GLOB_EQ = /^--[A-Za-z][\w-]*-glob=/;
 function secretTokens(cmd: SimpleCommand, policy: Policy, cwd: string, home: string | undefined, program: string | undefined): Array<{ token: Token; path: string; pattern: string }> {
   const hits: Array<{ token: Token; path: string; pattern: string }> = [];
   const patterns = program ? searchPatterns(cmd, program) : new Set<Token>();
-  const endOfOptions = cmd.tokens.findIndex((t) => t.text === "--" && !t.redirect);
+  // The program's own `--`, not a wrapper's (`env -- ts-axi ...`).
+  const programAt = program ? cmd.tokens.findIndex((t) => !t.redirect && t.text.replace(/^.*\//, "") === program) : 0;
+  const endOfOptions = cmd.tokens.findIndex((t, j) => j > programAt && t.text === "--" && !t.redirect);
   for (const [i, token] of cmd.tokens.entries()) {
     // `>> .env` writes the file; nothing of it reaches the transcript.
     if (token.output) continue;

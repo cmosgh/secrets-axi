@@ -279,6 +279,9 @@ describe("Bash reads", () => {
     expect(bash("cat -- --test-glob=.env").kind).toBe("deny");
     expect(bash("tee -- --test-glob < .env").kind).toBe("deny");
     expect(bash("tool --test-glob < .env").kind).toBe("deny");
+    // A wrapper's `--` is not the program's end of options.
+    expect(bash("env -- ts-axi impact --test-glob '**/*-e2e/**'").kind).toBe("pass");
+    expect(bash("env -- cat -- --test-glob .env").kind).toBe("deny");
   });
 
   it("a consumer that takes the file only as its flag value does not excuse other reads", () => {
