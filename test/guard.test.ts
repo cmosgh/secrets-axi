@@ -267,6 +267,15 @@ describe("Bash reads", () => {
     expect(bash("cat src/*.ts").kind).toBe("pass");
   });
 
+  it("the value of a named --<x>-glob option is a pattern, not a read; a searcher's --glob/-g still is", () => {
+    expect(bash("ts-axi impact origin/stage...HEAD --test-glob '**/*-e2e/**' --json").kind).toBe("pass");
+    expect(bash("ts-axi impact --test-glob='**/*-e2e/**'").kind).toBe("pass");
+    expect(bash("tool --exclude-glob '*/**'").kind).toBe("pass");
+    expect(bash("cat '**/*-e2e/**'").kind).toBe("deny");
+    expect(bash("rg --iglob '*/**' TOKEN").kind).not.toBe("pass");
+    expect(bash("rg --glob '*/**' TOKEN").kind).not.toBe("pass");
+  });
+
   it("a consumer that takes the file only as its flag value does not excuse other reads", () => {
     expect(bash("docker run --env-file .env app && cat .env").kind).toBe("deny");
     expect(bash("docker cp .env app:/x").kind).toBe("deny");

@@ -151,6 +151,9 @@ function inlineLiterals(cmd: SimpleCommand, program: string): string[] {
   return out;
 }
 
+const NAMED_GLOB = /^--[A-Za-z][\w-]*-glob$/;
+const NAMED_GLOB_EQ = /^--[A-Za-z][\w-]*-glob=/;
+
 /** Tokens of a command that resolve to Secret Files, with the `--flag=value` form unwrapped. */
 function secretTokens(cmd: SimpleCommand, policy: Policy, cwd: string, home: string | undefined, program: string | undefined): Array<{ token: Token; path: string; pattern: string }> {
   const hits: Array<{ token: Token; path: string; pattern: string }> = [];
@@ -167,6 +170,9 @@ function secretTokens(cmd: SimpleCommand, policy: Policy, cwd: string, home: str
     if ((program === "for" || program === "select") && /[*?[]/.test(token.text) && !globPattern(token.text, policy, cwd, home, true)) continue;
     // The value of an exclusion names what is NOT read: `--exclude=X`, `--ignore X`, `-g '!X'` (a plain `-g X` includes).
     if (exclusionValue(token.text, cmd.tokens[i - 1]?.text) !== undefined) continue;
+    // `--test-glob X`, `--exclude-glob=X`: a named *-glob option classifies paths by pattern. A searcher's plain
+    // `--glob`/`--iglob`/`-g` selects files it reads, so those still count.
+    if (NAMED_GLOB.test(cmd.tokens[i - 1]?.text ?? "") || NAMED_GLOB_EQ.test(token.text)) continue;
     // Git exclude pathspecs (`:!x`, `:^x`, `:(exclude)x`) name what is not read, like `--exclude`.
     if (program === "git" && /^:(!|\^|\([^)]*\bexclude\b[^)]*\))/.test(token.text)) continue;
     // Git expands a pathspec like `'scripts/**'` itself, over tracked files; an all-wildcard name targets no Secret File.
