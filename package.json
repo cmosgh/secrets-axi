@@ -29,9 +29,10 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit -p tsconfig.test.json",
-    "check": "pnpm run typecheck && pnpm run build && pnpm run test && pnpm run build:skill -- --check",
+    "check": "pnpm run typecheck && pnpm run build && pnpm run test && pnpm run build:skill -- --check && pnpm run readme:check",
     "dev": "tsx bin/secrets-axi.ts",
-    "prepublishOnly": "pnpm run check"
+    "prepublishOnly": "pnpm run check",
+    "readme:check": "node scripts/check-readme.mjs"
   },
   "license": "MIT",
   "engines": {

@@ -59,6 +59,9 @@ jobs:
         run: npm install -g npm@latest
       - if: steps.registry.outputs.published == 'false'
         run: npm publish --provenance
+      - if: steps.registry.outputs.published == 'false'
+        name: npm has this tag's README
+        run: node scripts/check-readme.mjs --npm "${GITHUB_REF_NAME#v}"
 
   # Separate job so only this step can write to the repository; the npm job keeps read-only contents.
   github-release:
