@@ -339,6 +339,7 @@ describe("pm2 environments", () => {
     expect(decide(call("Bash", { command: "./bin/fetch-secret.js read db" }), policy, { home: HOME }).kind).toBe("deny");
     expect(decide(call("Bash", { command: "node fetch-secret.js read db" }), policy, { home: HOME }).kind).toBe("deny");
     expect(decide(call("Bash", { command: "node -e \"x\" fetch-secret.js read db" }), policy, { home: HOME }).kind).toBe("pass");
+    expect(decide(call("Bash", { command: "node --check fetch-secret.js read" }), policy, { home: HOME }).kind).toBe("pass");
   });
   it("keeps the pm2 path and sudo user of a read inside bash -lc", () => {
     const d = bash(`sudo -n -u w bash -lc "node /n/lib/node_modules/pm2/bin/pm2 jlist"`) as { hint: string };

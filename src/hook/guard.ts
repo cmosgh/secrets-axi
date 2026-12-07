@@ -313,9 +313,9 @@ function isFetch(cmd: SimpleCommand, programIndex: number, policy: Policy): stri
   // `node [opts] <script> args`: a script path or `.js` file is the program (`node …/pm2/bin/pm2 jlist`).
   if (JS_RUNTIMES.has(words[0]!.replace(/^.*\//, ""))) {
     let i = 1;
-    // `-e`/`-p` run inline code: the words after it are its arguments, not a script.
-    while (i < words.length && words[i]!.startsWith("-") && !EVAL.has(words[i]!)) i += RUNTIME_VALUED.has(words[i]!) ? 2 : 1;
-    if (i < words.length && !EVAL.has(words[i]!) && (words[i]!.includes("/") || /\.[cm]?js$/.test(words[i]!))) positional = words.slice(i).filter((w) => !w.startsWith("-"));
+    // `-e`/`-p` run inline code and `--check` only parses: no script runs.
+    while (i < words.length && words[i]!.startsWith("-") && !NO_SCRIPT.has(words[i]!)) i += RUNTIME_VALUED.has(words[i]!) ? 2 : 1;
+    if (i < words.length && !NO_SCRIPT.has(words[i]!) && (words[i]!.includes("/") || /\.[cm]?js$/.test(words[i]!))) positional = words.slice(i).filter((w) => !w.startsWith("-"));
   }
   const name = positional[0]?.replace(/^.*\//, "");
   const bare = name?.replace(/\.[cm]?js$/, "");
@@ -342,7 +342,7 @@ function isFetch(cmd: SimpleCommand, programIndex: number, policy: Policy): stri
 
 const JS_RUNTIMES = new Set(["node", "nodejs", "bun"]);
 /** Runtime options that take a separate value (`node --require x.cjs script`). */
-const EVAL = new Set(["-e", "--eval", "-p", "--print"]);
+const NO_SCRIPT = new Set(["-e", "--eval", "-p", "--print", "-c", "--check"]);
 const RUNTIME_VALUED = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--input-type", "--env-file", "--title", "--inspect-port", "--stack-size", "--max-old-space-size", "--preload", "--config", "--cwd"]);
 
 const COPIERS = new Set(["cp", "mv", "install", "ln"]);
