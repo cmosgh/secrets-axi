@@ -8,7 +8,7 @@ import { main } from "../src/cli.js";
 import { runHook } from "../src/hook/entry.js";
 import { spawnMasked } from "../src/commands/run.js";
 import { remoteCatLine, remoteTarget } from "../src/commands/keys.js";
-import { jlistLine, nodeBinDir, parseJlist } from "../src/commands/pm2env.js";
+import { jlistLine, nodeBinDir, parseJlist, parsePm2App, pm2Script, pm2Shell } from "../src/commands/pm2env.js";
 import { Writable } from "node:stream";
 
 type Payload = Record<string, unknown>;
@@ -247,5 +247,38 @@ describe("pm2-env", () => {
     const missing = await run("pm2-env", "--pm2", join(bin, "pm2"), "--app", "nope");
     expect(missing.exitCode).not.toBe(0);
     expect(missing.stdout + missing.stderr).toContain("no pm2 app 'nope'");
+  });
+
+  it("run --pm2-app runs the command with the app's environment, in its directory, masked; values only on stdin", async () => {
+    const { dir, home } = fixture();
+    const bin = join(dir, "node", "bin");
+    const appDir = join(dir, "app");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(appDir);
+    const list = [{ pm_id: 0, name: "email-service", pm2_env: { status: "online", pm_cwd: appDir, env: { NODE_ENV: "production", SMTP_PASSWORD: FAKE_PW, API_TOKEN: FAKE_TOKEN } } }];
+    writeFileSync(join(bin, "pm2"), `#!/bin/sh\necho '${JSON.stringify(list)}'\n`, { mode: 0o755 });
+    const run = runner(dir, home);
+    const script = 'echo "pw=$SMTP_PASSWORD env=$NODE_ENV db=${DB_URL:-unset}"; pwd; echo "path=${PATH%%:*}"; cat; echo end';
+    const r = await run("run", "--pm2-app", "email-service", "--pm2", join(bin, "pm2"), "--", "sh", "-c", script);
+    expect(r.exitCode).toBe(0);
+    // Masked, Reveal Keys kept, the local default env file not sent, the app's cwd and Node first on PATH, no stdin left for cat.
+    expect(r.stdout).toContain("pw=<SMTP_PASSWORD> env=production db=unset");
+    expect(r.stdout).toContain(`${appDir}\npath=${bin}\nend`);
+    expect(r.stderr).toContain("from pm2 email-service");
+    for (const s of SECRETS) expect(r.stdout + r.stderr).not.toContain(s);
+    const failing = await run("run", "--pm2-app", "email-service", "--pm2", join(bin, "pm2"), "--", "sh", "-c", "exit 7");
+    expect(failing.exitCode).toBe(7);
+    const usage = await run("run", "--sudo-user", "x", "--", "true");
+    expect(usage.exitCode).toBe(2);
+  });
+
+  it("pm2Script quotes every value and word; parsePm2App takes [<host>:]<app>", () => {
+    const script = pm2Script(new Map([["A", "it's $HOME `x`"]]), ["node", "a b.js"], { pm2: "/n/v14/bin/pm2", cwd: "/srv/my app" });
+    expect(script).toBe(`export A='it'\\''s $HOME \`x\`'\nexport PATH='/n/v14/bin':"$PATH"\ncd '/srv/my app' || exit 1\nexec 'node' 'a b.js'\n`);
+    expect(parsePm2App("dev1:api")).toEqual({ host: "dev1", app: "api" });
+    expect(parsePm2App("api")).toEqual({ app: "api" });
+    expect(() => parsePm2App("bad host:api")).toThrow(/--pm2-app/);
+    expect(() => parsePm2App("dev1:")).toThrow(/--pm2-app/);
+    expect(pm2Shell("dev1", "app")).toEqual(["ssh", "-T", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "--", "dev1", "sudo -n -u app sh -s"]);
   });
 });

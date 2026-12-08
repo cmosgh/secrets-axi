@@ -62,7 +62,7 @@ Masking is the boundary, the hook is the nudge: every injected value is replaced
 | Command | What it does |
 | --- | --- |
 | `secrets-axi` | Home view: Guard status, Secret Files in the repository (name, key count), detected Secret Source, other env files not loaded, a warning when `.env` is tracked by git, the one `run` form to use |
-| `run [--env-file F]... [--aws-secret ID[=NAME]]... [--keychain S/A=NAME]... -- <cmd>` | Guarded Run: resolve the secrets, spawn `<cmd>` with them in its environment, mask its output |
+| `run [--env-file F]... [--aws-secret ID[=NAME]]... [--keychain S/A=NAME]... [--pm2-app [HOST:]APP] -- <cmd>` | Guarded Run: resolve the secrets, spawn `<cmd>` with them in its environment, mask its output. `--pm2-app` runs `<cmd>` where that pm2 app runs (over ssh for `HOST`; `--sudo-user`/`--pm2` as for `pm2-env`) with the app's environment, in its directory: the values go to `sh -s` on stdin, never into an argv, and no local default env file is sent |
 | `keys <file>` | Key listing: each variable's name, set or empty, and the shape of its value (length, character class). Values only for Reveal Keys (`NODE_ENV`, `PORT`, `VITE_*`, ...). `keys <host>:<path> [--sudo-user <user>]` reads a remote file over ssh under the local Policy; nothing is needed on the host |
 | `pm2-env [<host>]` | pm2 apps and their environments without the values: `pm2 jlist` runs here or over ssh, and only app names, variable names, shapes and Reveal Key values are printed. `--app <name>`, `--sudo-user <user>`, `--pm2 <path>` (an nvm pm2; its Node goes first on PATH). The Guard denies `pm2 jlist/prettylist/env/show/describe/info` and reads of `dump.pm2` with this command as the Hint |
 | `set <file> KEY=value`, `unset <file> KEY` | Edit in place; prints the key name and `set` / `replaced` / `removed`, never any other line |
@@ -119,7 +119,7 @@ Three layers, merged in order: built-in, then `~/.config/secrets-axi/policy.json
 
 ## Known limits
 
-- The Guard sees the literal command: `python -c "open('.env')"` or `$(printf '.e''nv')` pass it. The hard layer (the `Read(...)` deny rules `setup hooks` writes) and the sandbox are the boundary for those; masking covers whatever a Guarded Run prints.
+- The Guard sees the literal command: `python -c "open('.env')"` or `$(printf '.e''nv')` or a script file that reads a Secret File (`node /tmp/x.js` reading `dump.pm2` on a box) pass it. The hard layer (the `Read(...)` deny rules `setup hooks` writes) and the sandbox are the boundary for those; masking covers whatever a Guarded Run prints.
 - The `Read(...)` deny rules `setup hooks` writes also stop Claude Code from running `cp <env file> <worktree>/`: link it instead (`ln -s ../../../.env <worktree>/.env`), which reads nothing and keeps one copy.
 - A Secret File tracked by git leaks through `git diff` / `git log -p`, and through `git grep` over an all-wildcard pathspec (`'scripts/**'`, which git expands itself); secrets-axi warns in the home view, it cannot cover it.
 - A child of a Guarded Run can read the Secret File itself; Masking still covers what it prints. A value the Runner did not inject (a different Secret File the child reads on its own) is not masked, so load it through `run` too.
