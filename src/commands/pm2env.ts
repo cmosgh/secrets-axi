@@ -17,14 +17,16 @@ examples[3]:
 
 const FIELDS = ["name", "shape"] as const;
 
-interface App {
+export interface App {
   id: string;
   name: string;
   status: string;
   env: Record<string, string>;
+  /** The app's working directory (`pm_cwd`), when pm2 reports one. */
+  cwd?: string;
 }
 
-function shellWord(s: string): string {
+export function shellWord(s: string): string {
   return /^[A-Za-z0-9_./~@:+=,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
@@ -61,22 +63,60 @@ export function parseJlist(text: string): App[] {
     const key = nested ? /^[A-Za-z_][A-Za-z0-9_]*$/ : /^(?=[^a-z]*[A-Z])[A-Za-z_][A-Za-z0-9_]*$/;
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(source)) if (typeof v === "string" && key.test(k)) env[k] = v;
-    return { id: String(p.pm_id ?? pm2Env.pm_id ?? "?"), name: String(p.name ?? pm2Env.name ?? "?"), status: String(pm2Env.status ?? "?"), env };
+    const cwd = typeof pm2Env.pm_cwd === "string" && pm2Env.pm_cwd !== "" ? { cwd: pm2Env.pm_cwd } : {};
+    return { id: String(p.pm_id ?? pm2Env.pm_id ?? "?"), name: String(p.name ?? pm2Env.name ?? "?"), status: String(pm2Env.status ?? "?"), env, ...cwd };
   });
 }
 
 /** stdout of the jlist line. Errors never echo the output: it holds every value. */
-function runJlist(host: string | undefined, line: string, sudoUser?: string): string {
+export function runJlist(host: string | undefined, line: string, sudoUser?: string): string {
   const [cmd, args] = host ? ["ssh", ["-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "--", host, line]] : ["sh", ["-c", line]];
   const r = spawnSync(cmd, args as string[], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, timeout: 30_000 });
   if (r.status === 0) return r.stdout;
   if ((r.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") throw axiError(`${cmd} not found`, "RUN_FAILED");
   const stderr = r.stderr ?? "";
   const where = host ?? "this machine";
-  if (host && r.status === 255) throw axiError(`ssh to ${host} failed`, "RUN_FAILED", [`Check \`ssh ${host} true\` works without a prompt (pm2-env runs with BatchMode)`]);
+  if (host && r.status === 255) throw axiError(`ssh to ${host} failed`, "RUN_FAILED", [`Check \`ssh ${host} true\` works without a prompt (secrets-axi runs ssh with BatchMode)`]);
   if (/password is required|not allowed|sudoers/i.test(stderr)) throw axiError(`sudo -n -u ${sudoUser} refused on ${where}`, "RUN_FAILED", ["The ssh user needs passwordless sudo to that user"]);
   if (r.status === 127 || /not found|no such file/i.test(stderr)) throw axiError(`pm2 not found on ${where}`, "NOT_FOUND", ["Pass --pm2 <path> (e.g. ~/.nvm/versions/node/<v>/bin/pm2 of the app user)"]);
   throw axiError(`pm2 jlist on ${where} failed (exit ${r.status ?? "?"})`, "RUN_FAILED");
+}
+
+/** `<host>:<app>` or a local `<app>`; the host is checked like `pm2-env <host>`. */
+export function parsePm2App(spec: string): { host?: string; app: string } {
+  const at = spec.indexOf(":");
+  const host = at < 0 ? undefined : spec.slice(0, at);
+  const app = at < 0 ? spec : spec.slice(at + 1);
+  if (app === "" || (host !== undefined && !/^[A-Za-z0-9_.@-]+$/.test(host))) {
+    throw usageError(`--pm2-app must be [<host>:]<app> (got '${spec}')`, ["Run `secrets-axi pm2-env <host>` for the app names"]);
+  }
+  return host === undefined ? { app } : { host, app };
+}
+
+export function findApp(apps: App[], name: string, host: string | undefined, listCommand: string): App {
+  const app = apps.find((a) => a.name === name) ?? apps.find((a) => a.id === name);
+  if (!app) throw axiError(`no pm2 app '${name}' on ${host ?? "this machine"}`, "NOT_FOUND", [`Run \`${listCommand}\` for the app list`]);
+  return app;
+}
+
+/**
+ * The script a Guarded Run feeds to `sh -s`: the values travel on stdin, never in an argv or the process list.
+ * The pm2's Node goes first on PATH, the app's directory is the working directory, and the command runs without a shell.
+ */
+export function pm2Script(env: ReadonlyMap<string, string>, command: readonly string[], opts: { pm2?: string; cwd?: string } = {}): string {
+  const quote = (v: string): string => `'${v.replace(/'/g, `'\\''`)}'`;
+  const lines = [...env].map(([k, v]) => `export ${k}=${quote(v)}`);
+  const dir = opts.pm2 ? nodeBinDir(opts.pm2) : undefined;
+  if (dir) lines.push(`export PATH=${quote(dir)}:"$PATH"`);
+  if (opts.cwd) lines.push(`cd ${quote(opts.cwd)} || exit 1`);
+  lines.push(`exec ${command.map((w) => quote(w)).join(" ")}`);
+  return `${lines.join("\n")}\n`;
+}
+
+/** The process that runs `pm2Script`: `sh -s` here or over ssh, as `--sudo-user` when given. */
+export function pm2Shell(host: string | undefined, sudoUser?: string): string[] {
+  const sh = sudoUser ? ["sudo", "-n", "-u", sudoUser, "sh", "-s"] : ["sh", "-s"];
+  return host ? ["ssh", "-T", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "--", host, sh.map(shellWord).join(" ")] : sh;
 }
 
 export async function pm2EnvCommand(args: string[], ctx: CommandContext): Promise<string> {
@@ -100,8 +140,7 @@ export async function pm2EnvCommand(args: string[], ctx: CommandContext): Promis
       helpBlock(apps.length > 0 ? [`Run \`${self} --app <name>\` for an app's variable names, shapes and Reveal Key values`] : ["No pm2 apps for this user; pass --sudo-user <owner> for apps of another account"]),
     );
   }
-  const app = apps.find((a) => a.name === appArg) ?? apps.find((a) => a.id === appArg);
-  if (!app) throw axiError(`no pm2 app '${appArg}' on ${host ?? "this machine"}`, "NOT_FOUND", [`Run \`${self}\` for the app list`]);
+  const app = findApp(apps, appArg, host, self);
   const { policy } = loadPolicy(ctx.cwd, { userPath: ctx.userPolicyPath, home: ctx.home });
   const rows = Object.entries(app.env).map(([name, value]) => ({ name, shape: shapeOf(value) }));
   const revealed: Record<string, string> = {};

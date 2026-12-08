@@ -461,7 +461,7 @@ function sshRemote(cmd: SimpleCommand, programIndex: number): { host: string; li
 const PM2_DUMP = /^dump\.pm2/;
 
 function pm2Hint(what: string, args: string): string {
-  return `${what} every pm2 app's environment, secrets included. Run \`secrets-axi pm2-env${args ? ` ${args}` : ""}\` for apps, then \`--app <name>\` for variable names, shapes and Reveal Key values`;
+  return `${what} every pm2 app's environment, secrets included. Run \`secrets-axi pm2-env${args ? ` ${args}` : ""}\` for apps, then \`--app <name>\` for variable names, shapes and Reveal Key values; \`secrets-axi run --pm2-app [<host>:]<app> -- <command>\` runs a command with an app's environment, masked`;
 }
 
 /** An explicit pm2 path in the command (`/x/bin/pm2`, `/x/pm2/bin/pm2`), if any. */
