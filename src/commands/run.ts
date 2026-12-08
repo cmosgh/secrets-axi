@@ -26,7 +26,7 @@ examples[5]:
   secrets-axi run --env-file .env.test -- pnpm vitest run
   secrets-axi run --aws-secret prod/db --aws-secret ssm:/app/token=APP_TOKEN -- node scripts/migrate.js
   secrets-axi run --keychain mysql-axi/develop=DB_PASSWORD -- npm run cli
-  secrets-axi run --pm2-app dev1:api --sudo-user app --pm2 /home/app/.nvm/versions/node/v14.18.1/bin/pm2 -- npx knex migrate:latest
+  secrets-axi run --pm2-app dev1:api --sudo-user app --pm2 /home/app/.nvm/versions/node/v14.18.1/bin/pm2 -- npx knex migrate:list
 `;
 
 const SPECS = [
