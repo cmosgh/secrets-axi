@@ -59,8 +59,8 @@ export async function runCommand(args: string[], ctx: CommandContext): Promise<s
   const sudoUser = flag(parsed, "--sudo-user");
   if (pm2Spec === undefined && (pm2 !== undefined || sudoUser !== undefined)) throw usageError("--pm2 and --sudo-user go with --pm2-app");
   const target = pm2Spec === undefined ? undefined : parsePm2App(pm2Spec);
-  // A remote command gets only what was asked for: the local default env file stays here.
-  const skipDefault = target !== undefined && envFiles.length === 0 && source === undefined;
+  // A pm2 run gets only what was asked for: the Policy's default env files and aws entries stay here (--source too).
+  const skipDefault = target !== undefined && envFiles.length === 0;
   const detected = detectSource(ctx.cwd, policy, findEnvFiles(ctx.cwd, policy));
   if (!skipDefault && source === undefined && envFiles.length === 0 && !SUPPORTED.has(detected.kind)) {
     throw axiError(`secret source ${detected.kind} detected (${detected.reason}) - ${detected.unsupported}`, "SOURCE_ERROR", [
@@ -85,7 +85,7 @@ export async function runCommand(args: string[], ctx: CommandContext): Promise<s
     for (const [k, v] of loaded.env) env.set(k, v);
     if (loaded.loaded.length > 0) from.push(`${loaded.env.size} from ${loaded.loaded.join(", ")}`);
   }
-  const awsSpecs = [...policy.aws, ...flags(parsed, "--aws-secret")].map(parseAwsSpec);
+  const awsSpecs = [...(target ? [] : policy.aws), ...flags(parsed, "--aws-secret")].map(parseAwsSpec);
   if (awsSpecs.length > 0) {
     const aws = fetchAwsSecrets(awsSpecs, { profile: flag(parsed, "--profile"), region: flag(parsed, "--region") });
     for (const [k, v] of aws.env) env.set(k, v);
@@ -97,6 +97,11 @@ export async function runCommand(args: string[], ctx: CommandContext): Promise<s
     from.push(`keychain ${keychain.from.join(", ")}`);
   }
 
+  if (target) {
+    // `sh` cannot export these; passing them through `env` would put the values in an argv.
+    const bad = [...env.keys()].filter((k) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k));
+    if (bad.length > 0) throw axiError(`--pm2-app cannot pass variables that are not shell names: ${bad.join(", ")}`, "SOURCE_ERROR", ["Rename them in the env file, or leave that file out of the pm2 run"]);
+  }
   const io = ctx.io ?? { stdout: process.stdout, stderr: process.stderr };
   if (!bool(parsed, "--quiet")) {
     io.stderr.write(`secrets-axi: ${env.size} variables (${from.length > 0 ? from.join("; ") : "none"}) - output masked\n`);

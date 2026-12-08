@@ -270,6 +270,15 @@ describe("pm2-env", () => {
     expect(failing.exitCode).toBe(7);
     const usage = await run("run", "--sudo-user", "x", "--", "true");
     expect(usage.exitCode).toBe(2);
+    // --source dotenv does not bring the local default env file back; only --env-file does.
+    const sourced = await run("run", "--source", "dotenv", "--pm2-app", "email-service", "--pm2", join(bin, "pm2"), "--", "sh", "-c", 'echo "db=${DB_URL:-unset}"');
+    expect(sourced.stdout).toContain("db=unset");
+    // A key sh cannot export is refused by name before anything runs.
+    writeFileSync(join(dir, "bad.vars"), "DB-HOST=db1\n");
+    const bad = await run("run", "--env-file", "bad.vars", "--pm2-app", "email-service", "--pm2", join(bin, "pm2"), "--", "sh", "-c", "echo ran");
+    expect(bad.exitCode).not.toBe(0);
+    expect(bad.stdout + bad.stderr).toContain("not shell names: DB-HOST");
+    expect(bad.stdout).not.toContain("ran");
   });
 
   it("pm2Script quotes every value and word; parsePm2App takes [<host>:]<app>", () => {
