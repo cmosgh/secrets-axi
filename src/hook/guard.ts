@@ -462,8 +462,12 @@ const DECLARERS = new Set(["export", "local", "declare", "typeset", "readonly"])
 function taintOf(token: Token, flow: Flow): Source | undefined {
   if (token.output) return undefined;
   for (const [mark, source] of flow.marks) if (token.text.includes(mark)) return source;
-  for (const [name, source] of flow.vars) if (new RegExp(`\\$\\{?${name}(?![A-Za-z0-9_])`).test(token.text)) return source;
-  if (flow.positional && /\$\{?[0-9@*]/.test(token.text)) return flow.positional;
+  if (token.expands) {
+    for (const [name, source] of flow.vars) if (new RegExp(`\\$\\{?${name}(?![A-Za-z0-9_])`).test(token.text)) return source;
+    if (flow.positional && /\$\{?[0-9@*]/.test(token.text)) return flow.positional;
+  }
+  // `<(find …)` hands the reader a pipe of names, not the names as paths; only `$(…)` and backticks do.
+  if (/^[<>]\(/.test(token.text)) return undefined;
   for (const [cmd, source] of flow.producers) if (cmd.start >= token.start && cmd.end <= token.end) return source;
   return undefined;
 }
@@ -505,10 +509,30 @@ function findSource(cmd: SimpleCommand, index: number, policy: Policy, cwd: stri
   const words = cmd.tokens.map((t) => t.text);
   for (let i = index + 1; i < words.length - 1; i++) {
     if (!FIND_TESTS.has(words[i]!) || /regex$/.test(words[i]!) || words[i - 1] === "!" || words[i - 1] === "-not") continue;
-    const raw = words[i + 1]!.replace(/^.*\//, "");
-    const base = words[i]!.startsWith("-i") ? raw.toLowerCase() : raw;
+    const value = words[i]!.startsWith("-i") ? words[i + 1]!.toLowerCase() : words[i + 1]!;
+    // `-path ~/.aws/credentials`: a whole-path test can name a home Secret File that its basename does not.
+    if (value.includes("/")) {
+      const byPath = fullPathSecret(value, policy, cwd, home);
+      if (byPath) return byPath;
+    }
+    const base = value.replace(/^.*\//, "");
     const pattern = /[*?[]/.test(base) ? sampleMatch(base, policy, false) : secretFilePattern(base, policy, cwd, home);
     if (pattern) return { path: sourcePath(base, pattern), pattern };
+  }
+  return undefined;
+}
+
+/** A Policy path pattern (`~/.aws/credentials`) a find path test matches; find's `*` crosses `/`. */
+function fullPathSecret(value: string, policy: Policy, cwd: string, home: string | undefined): Source | undefined {
+  const abs = value.startsWith("*") ? value : resolve(cwd, expandHome(value, home));
+  if (!/[*?[]/.test(value)) {
+    const pattern = secretFilePattern(abs, policy, cwd, home);
+    return pattern ? { path: value, pattern } : undefined;
+  }
+  const re = new RegExp(`^${abs.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`);
+  for (const pattern of policy.secretFiles.filter((p) => p.includes("/"))) {
+    const sample = resolve(cwd, expandHome(pattern, home)).replace(/[*?]/g, "x");
+    if (re.test(sample)) return { path: value, pattern };
   }
   return undefined;
 }
@@ -540,7 +564,9 @@ function xargsReplace(words: string[]): string | undefined {
   return undefined;
 }
 
-const READ_VALUED = new Set(["-d", "-p", "-n", "-N", "-t", "-u", "-i", "-O", "-s", "-C", "-c"]);
+// Options that take a value; `-t` is a timeout for read but a bare flag for mapfile.
+const READ_VALUED = new Set(["-d", "-p", "-n", "-N", "-t", "-u", "-i"]);
+const MAPFILE_VALUED = new Set(["-d", "-n", "-O", "-s", "-u", "-C", "-c"]);
 
 /** Variables a `read`/`mapfile` fills. */
 function readVars(cmd: SimpleCommand, index: number, program: string): string[] {
@@ -548,8 +574,8 @@ function readVars(cmd: SimpleCommand, index: number, program: string): string[] 
   const names: string[] = [];
   for (let i = index + 1; i < words.length; i++) {
     const w = words[i]!;
-    if (w === "-a") names.push(words[++i] ?? "");
-    else if (READ_VALUED.has(w)) i++;
+    if (w === "-a" && program === "read") names.push(words[++i] ?? "");
+    else if ((program === "read" ? READ_VALUED : MAPFILE_VALUED).has(w)) i++;
     else if (!w.startsWith("-") && /^[A-Za-z_]\w*$/.test(w)) names.push(w);
   }
   return names.length > 0 ? names : [program === "read" ? "REPLY" : "MAPFILE"];
@@ -648,7 +674,9 @@ function judge(
   if (code !== undefined) {
     if (depth > 4) return undefined;
     // Words after the code are `$0`, `$1`, …: a Secret File path among them reaches the code as `$1`/`$@`.
-    const positional = appended ?? cmd.tokens.slice(prog.index + 1).map((t) => taintOf(t, { ...flow, positional: undefined })).find((s) => s !== undefined);
+    const codeAt = SHELLS.has(prog.name) ? cmd.tokens.findIndex((t, i) => i > prog.index && t.text === code) : cmd.tokens.length;
+    const args = cmd.tokens.slice(codeAt + 1).filter((t) => !t.redirect);
+    const positional = appended ?? args.map((t) => taintOf(t, { ...flow, positional: undefined }) ?? namedSecret(t.text, policy, cwd, home)).find((s) => s !== undefined);
     return judgeLine(code, policy, cwd, home, depth + 1, positional ? { ...flow, positional } : flow);
   }
   // `find … -exec <cmd> {} ;`: each action is judged as a command, `{}` standing for what find selected.

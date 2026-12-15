@@ -462,6 +462,11 @@ describe("Secret File paths that reach a reader indirectly", () => {
     "eval cat .env",
     "bash -c 'f=.env; cat \"$f\"'",
     "ssh box 'f=.env; cat $f'",
+    "sh -c 'cat \"$1\"' _ .env",
+    "bash -c 'head \"$@\"' x .env.local",
+    "find /home/u/.aws -path /home/u/.aws/credentials -exec cat {} +",
+    "find ~ -path '*/.aws/credentials' -exec cat {} +",
+    "find ~/.ssh -path '*/id_*' | xargs cat",
   ])("denies %s", (command) => {
     const d = bash(command);
     expect(d.kind).toBe("deny");
@@ -486,6 +491,11 @@ describe("Secret File paths that reach a reader indirectly", () => {
     "echo ${HOME} && cat \"${PWD}/README.md\"",
     "DOTENV_CONFIG_PATH=.env.test node -r dotenv/config x.js",
     "find . -name '.env*' -exec rm {} +",
+    "cat <(find . -name .env)",
+    "diff <(find . -name '.env*' | sort) expected.txt",
+    "f=.env; cat '$f'",
+    "f=.env; cat \\$f",
+    "sh -c 'echo \"$1\"' _ .env",
   ])("passes %s", (command) => {
     expect(bash(command).kind).toBe("pass");
   });
