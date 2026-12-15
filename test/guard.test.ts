@@ -428,3 +428,85 @@ describe("hook output", () => {
     expect(allow.hookSpecificOutput.updatedInput.command).toContain("-g '!{.env,");
   });
 });
+
+describe("Secret File paths that reach a reader indirectly", () => {
+  it.each([
+    // Reported: the path comes from find through a read loop.
+    "find . -name '.env*' | while IFS= read -r f; do cat \"$f\"; done",
+    "find . -name '.env*' | while IFS= read -r f; do grep -oE '^[A-Z_]+=' \"$f\"; done",
+    "while IFS= read -r f; do cat \"$f\"; done < <(find . -name '.env*')",
+    "mapfile -t fs < <(find . -name .env); cat \"${fs[@]}\"",
+    "find . -name '.env*' -exec cat {} \;",
+    "find . -name '.env*' -exec cat {} +",
+    "find . -iname '.ENV' -exec head {} +",
+    "find . -path '*/config/.env' -exec cat {} \;",
+    "find . -name '.env*' -exec sh -c 'cat \"$1\"' _ {} \;",
+    "find . -name '.env*' | xargs cat",
+    "find . -name '.env*' -print0 | xargs -0 cat",
+    "find . -name '.env*' | grep -v node_modules | xargs cat",
+    "find . -name '.env*' | xargs -I{} cat {}",
+    "find . -name '*.pem' | xargs -I % openssl x509 -in %",
+    "find . -name '.env*' | xargs sh -c 'cat \"$@\"' _",
+    "find . -name '.env*' | xargs -n1 bash -c 'head \"$0\"'",
+    "ls .env* | xargs cat",
+    "for f in .env*; do cat \"$f\"; done",
+    "for f in a.txt .env; do cat \"$f\"; done",
+    "f=.env; cat \"$f\"",
+    "export F=.env.local && head -3 $F",
+    "f=$(find . -name .env); cat \"${f}\"",
+    "cat $(find . -name '.env')",
+    "cat `find . -name '.env'`",
+    "cat .{env,env.back}",
+    "cat config/{a.json,.env}",
+    "eval 'cat .env'",
+    "eval cat .env",
+    "bash -c 'f=.env; cat \"$f\"'",
+    "ssh box 'f=.env; cat $f'",
+  ])("denies %s", (command) => {
+    const d = bash(command);
+    expect(d.kind).toBe("deny");
+    expect((d as { rule: string }).rule).toMatch(/^secretFiles:/);
+  });
+
+  it.each([
+    "find . -name '.env*'",
+    "find . -name '.env*' -exec ls -l {} \;",
+    "find . -name '.env*' | xargs wc -l",
+    "find . -name '.env*' | sort | head",
+    "find . -name '.env*' -not -path './node_modules/*' -exec stat {} +",
+    "find . -name '.env*' | while read -r f; do echo \"$f\"; done",
+    "find . -name '*.ts' | xargs cat",
+    "find . -name '*.ts' -exec grep -l foo {} +",
+    "find . -name '.env.example' -exec cat {} \;",
+    "for f in src/*.ts; do cat \"$f\"; done",
+    "for f in .env*; do echo $f; done",
+    "f=.env.example; cat \"$f\"",
+    "F=.env; secrets-axi keys \"$F\"",
+    "cat {a,b}.txt",
+    "echo ${HOME} && cat \"${PWD}/README.md\"",
+    "DOTENV_CONFIG_PATH=.env.test node -r dotenv/config x.js",
+    "find . -name '.env*' -exec rm {} +",
+  ])("passes %s", (command) => {
+    expect(bash(command).kind).toBe("pass");
+  });
+
+  it("the Hint names the Secret File the path came from", () => {
+    const d = bash("find . -name '.env*' | while IFS= read -r f; do cat \"$f\"; done") as { rule: string; file: string; hint: string };
+    expect(d).toMatchObject({ rule: "secretFiles:.env", file: ".env" });
+    expect(d.hint).toContain("`secrets-axi keys .env`");
+    expect(d.hint).toContain("`secrets-axi run -- <command>`");
+  });
+
+  it("a for list counts by its real matches when the directory lists", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sx-flow-"));
+    mkdirSync(join(dir, "certs"));
+    writeFileSync(join(dir, "certs", "server.pem"), "x");
+    writeFileSync(join(dir, ".env.example"), "A=\n");
+    const at = (command: string): Decision => decide(call("Bash", { command }, dir), BUILTIN, { home: HOME });
+    expect(at("for f in certs/*; do head \"$f\"; done")).toMatchObject({ kind: "deny", file: "certs/server.pem" });
+    expect(at("for f in .env*; do cat \"$f\"; done").kind).toBe("pass");
+    // find walks the tree: a name pattern counts by what it could match, never by one directory's listing.
+    expect(at("find . -name '.env*' | xargs cat").kind).toBe("deny");
+    rmSync(dir, { recursive: true, force: true });
+  });
+});

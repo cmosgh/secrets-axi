@@ -66,6 +66,6 @@ AXI conventions as in ts-axi: TOON blocks, `help[]` lines with real values, `--j
 
 ## Known limits (stated in the home view)
 
-- The Guard sees the literal command: `python -c "open('.env')"` or `$(printf '.e''nv')` pass it. The hard layer and the sandbox are the boundary for those.
+- The Guard sees the command line, never its run: it follows a Secret File path through variables, `find -exec`, `xargs`, `$(…)`, brace lists, `eval` and `sh -c` within one line, but not a path built at run time (`$(printf '.e''nv')`), read from a file, set by an earlier call, or a `find` with no name test. The hard layer and the sandbox are the boundary for those.
 - A Secret File tracked by git leaks through `git diff`/`git log -p`; secrets-axi warns, it cannot cover it.
 - A child of a Guarded Run can read the Secret File itself; Masking still covers what it prints.

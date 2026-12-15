@@ -105,7 +105,8 @@ function split(text: string, base: number, out: SimpleCommand[], depth: number):
       i += 2;
       continue;
     }
-    if (two === "$(") {
+    // Process substitution `<(cmd)`/`>(cmd)` runs a command like `$(cmd)`.
+    if (two === "$(" || two === "<(" || two === ">(") {
       begin();
       const close = matching(text, i + 1);
       split(text.slice(i + 2, close), base + i + 2, out, depth + 1);
@@ -122,7 +123,9 @@ function split(text: string, base: number, out: SimpleCommand[], depth: number):
       i = endQ + 1;
       continue;
     }
-    if (c === "(" || c === ")" || c === "{" || c === "}") {
+    // `{`/`}` group only as words of their own; inside a word they are text (`${f}`, `.{env,key}`, find's `{}`).
+    const braceText = (c === "{" && (curStart >= 0 || (i + 1 < text.length && !/\s/.test(text[i + 1]!)))) || (c === "}" && curStart >= 0);
+    if (!braceText && (c === "(" || c === ")" || c === "{" || c === "}")) {
       // Subshell and group delimiters: a boundary, not a token.
       if (curStart >= 0 && cur !== "") flush();
       else curStart = -1;
@@ -262,7 +265,7 @@ const WRAPPERS: Record<string, string[]> = {
   nice: ["-n", "--adjustment"],
   builtin: [],
   timeout: ["-s", "-k", "--signal", "--kill-after"],
-  xargs: ["-I", "-n", "-P", "-d", "-L", "-s", "-E", "-a"],
+  xargs: ["-I", "-J", "-R", "-n", "-P", "-d", "-L", "-s", "-E", "-a"],
   caffeinate: ["-t", "-w"],
   stdbuf: ["-i", "-o", "-e"],
   unbuffer: [],
