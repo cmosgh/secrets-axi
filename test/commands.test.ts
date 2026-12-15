@@ -178,6 +178,13 @@ describe("secrets-axi commands", () => {
     expect(await hook("{not json")).toBe("");
     const rewrite = JSON.parse(await hook({ tool_name: "Grep", tool_input: { pattern: "x", path: dir }, cwd: dir }));
     expect(rewrite.hookSpecificOutput.updatedInput.glob).toMatch(/^!\{\.env,/);
+    // hook and check decide the same call the same way, the indirect-path forms included.
+    for (const command of ["find . -name '.env*' | while IFS= read -r f; do cat \"$f\"; done", "find . -name '.env*' | xargs wc -l"]) {
+      const viaHook = await hook({ tool_name: "Bash", tool_input: { command }, cwd: dir });
+      const viaCheck = toon((await sx("check", command)).stdout);
+      expect(viaHook === "" ? "pass" : JSON.parse(viaHook).hookSpecificOutput.permissionDecision, command).toBe(viaCheck["decision"]);
+    }
+    expect((await sx("hook", "--help")).stdout).toContain("usage: secrets-axi hook");
   });
 });
 

@@ -15,6 +15,11 @@ import { VERSION } from "./version.js";
 
 export { DESCRIPTION, TOP_HELP };
 
+const HOOK_HELP = `usage: secrets-axi hook < <PreToolUse JSON>
+The Guard hook that \`secrets-axi setup hooks\` installs: reads one PreToolUse JSON object on stdin, prints a deny or rewrite decision (nothing on pass). Agents call it, not people.
+Run \`secrets-axi check '<command>'\` for a dry run of the same decision
+`;
+
 const COMMAND_HELP: Record<string, string> = {
   run: RUN_HELP,
   keys: KEYS_HELP,
@@ -24,6 +29,7 @@ const COMMAND_HELP: Record<string, string> = {
   check: CHECK_HELP,
   policy: POLICY_HELP,
   setup: SETUP_HELP,
+  hook: HOOK_HELP,
 };
 
 type Handler = (args: string[], ctx: CommandContext) => Promise<string>;
@@ -95,7 +101,7 @@ export async function main(options: MainOptions = {}): Promise<void> {
         check: command("check", checkCommand, ctx),
         policy: command("policy", policyCommand, ctx),
         setup: command("setup", setupCommand, ctx),
-        hook: async () => "The hook entry is `secrets-axi hook` with a PreToolUse JSON object on stdin; agents call it, not people. Run `secrets-axi check '<command>'` for a dry run",
+        hook: command("hook", async () => HOOK_HELP.trimEnd(), ctx),
       },
       getCommandHelp: (name) => COMMAND_HELP[name],
       renderUnknownCommand: (name) =>

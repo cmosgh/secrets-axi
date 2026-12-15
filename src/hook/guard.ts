@@ -155,8 +155,17 @@ const NAMED_GLOB = /^--[A-Za-z][\w-]*-glob$/;
 const NAMED_GLOB_EQ = /^--[A-Za-z][\w-]*-glob=/;
 
 /** Tokens of a command that resolve to Secret Files, with the `--flag=value` form unwrapped. */
-function secretTokens(cmd: SimpleCommand, policy: Policy, cwd: string, home: string | undefined, program: string | undefined): Array<{ token: Token; path: string; pattern: string }> {
+function secretTokens(
+  cmd: SimpleCommand,
+  policy: Policy,
+  cwd: string,
+  home: string | undefined,
+  program: string | undefined,
+  flow: Flow = EMPTY_FLOW,
+): Array<{ token: Token; path: string; pattern: string }> {
   const hits: Array<{ token: Token; path: string; pattern: string }> = [];
+  // A loop list is iterated, not read: its names flow into the loop variable (see `collectFlow`).
+  if (program === "for" || program === "select") return hits;
   const patterns = program ? searchPatterns(cmd, program) : new Set<Token>();
   // The program's own `--`, not a wrapper's (`env -- ts-axi ...`).
   const programAt = program ? cmd.tokens.findIndex((t) => !t.redirect && t.text.replace(/^.*\//, "") === program) : 0;
@@ -168,9 +177,6 @@ function secretTokens(cmd: SimpleCommand, policy: Policy, cwd: string, home: str
     if (patterns.has(token)) continue;
     // Interpreter code (a heredoc body, `python -c <code>`) is judged by its string literals below, never as one path.
     if (token.heredoc || (program && INLINE_CODE[program]?.includes(cmd.tokens[i - 1]?.text ?? ""))) continue;
-    // `for d in a/*/*`: a glob in the list is iterated (the body is judged on its own); it counts only when a real
-    // match in a listable directory is a Secret File (`for f in .env*`), never by what it could match.
-    if ((program === "for" || program === "select") && /[*?[]/.test(token.text) && !globPattern(token.text, policy, cwd, home, true)) continue;
     // The value of an exclusion names what is NOT read: `--exclude=X`, `--ignore X`, `-g '!X'` (a plain `-g X` includes).
     if (exclusionValue(token.text, cmd.tokens[i - 1]?.text) !== undefined) continue;
     // `--test-glob X`, `--exclude-glob=X`: a named *-glob option classifies paths by pattern. A searcher's plain
@@ -184,9 +190,15 @@ function secretTokens(cmd: SimpleCommand, policy: Policy, cwd: string, home: str
     if (program === "git" && /^:(!|\^|\([^)]*\bexclude\b[^)]*\))/.test(token.text)) continue;
     // Git expands a pathspec like `'scripts/**'` itself, over tracked files; an all-wildcard name targets no Secret File.
     if (program === "git" && /^[^:]*\/[*?]+$|^[*?]+$/.test(token.text)) continue;
-    // `find -path X` matches names; without an action that runs something, find only lists paths.
-    if (program === "find" && FIND_TESTS.has(cmd.tokens[i - 1]?.text ?? "") && !cmd.tokens.some((t) => FIND_ACTIONS.has(t.text))) continue;
-    const candidates = [token.text];
+    // `find -name X` matches names: find lists paths. What an `-exec` does with them is judged on its own (`judge`).
+    if (program === "find" && FIND_TESTS.has(cmd.tokens[i - 1]?.text ?? "")) continue;
+    // A token that carries a Secret File path from elsewhere in the line: `"$f"`, `{}`, `$(find . -name .env)`.
+    const carried = taintOf(token, flow);
+    if (carried) {
+      hits.push({ token, path: carried.path, pattern: carried.pattern });
+      continue;
+    }
+    const candidates = expandBraces(token.text);
     const eq = token.text.match(/^--?[A-Za-z][\w-]*=(.+)$/);
     if (eq) candidates.push(eq[1]!);
     // `git show HEAD:.env`, `git cat-file -p main:.env`
@@ -251,7 +263,7 @@ function searchPatterns(cmd: SimpleCommand, program: string): Set<Token> {
 }
 
 const FIND_TESTS =new Set(["-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex", "-lname", "-ilname"]);
-const FIND_ACTIONS = new Set(["-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"]);
+const FIND_EXEC = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 
 const ALWAYS_EXCLUDES =/^(--exclude|--exclude-dir|--ignore|--ignore-file)(=|$)/;
 const GLOB_FLAGS = /^(--glob|--iglob|-g)(=|$)/;
@@ -274,12 +286,16 @@ function excludesSecrets(value: string, policy: Policy): boolean {
   return sampleNames(policy).every((name) => re.test(name));
 }
 
-/** A glob token (`.env*`, `*.pem`) that could name a Secret File: tested against one sample name per pattern. */
 /**
  * A glob token is a read of a Secret File when one of its real matches is one (`prs/*` over markdown passes,
  * `certs/*` over a .pem denies). When the directory cannot be listed here, it counts when it could match one.
  */
 function globPattern(token: string, policy: Policy, cwd: string, home: string | undefined, listedOnly = false): string | undefined {
+  return globMatch(token, policy, cwd, home, listedOnly)?.pattern;
+}
+
+/** `globPattern` with the real match that decided it (`certs/server.pem`), when the directory was listed. */
+function globMatch(token: string, policy: Policy, cwd: string, home: string | undefined, listedOnly = false): { pattern: string; path?: string } | undefined {
   if (!/[*?]/.test(token)) return undefined;
   const slash = token.lastIndexOf("/");
   const dir = slash < 0 ? "" : token.slice(0, slash + 1);
@@ -292,15 +308,21 @@ function globPattern(token: string, policy: Policy, cwd: string, home: string | 
       const names = entries.filter((name) => (base.startsWith(".") || !name.startsWith(".")) && re.test(name));
       for (const name of names) {
         const pattern = secretFilePattern(dir + name, policy, cwd, home);
-        if (pattern) return pattern;
+        if (pattern) return { pattern, path: dir + name };
       }
       return undefined;
     }
   }
   if (listedOnly) return undefined;
-  const patterns = basenamePatterns(policy);
-  const at = sampleNames(policy).findIndex((name) => (base.startsWith(".") || !name.startsWith(".")) && re.test(name));
-  return at >= 0 ? patterns[at] : undefined;
+  const pattern = sampleMatch(base, policy, true);
+  return pattern ? { pattern } : undefined;
+}
+
+/** The Secret File pattern a basename glob could match, by one sample name per pattern. `shellDots`: `*` skips dotfiles. */
+function sampleMatch(base: string, policy: Policy, shellDots: boolean): string | undefined {
+  const re = globToRegExp(base);
+  const at = sampleNames(policy).findIndex((name) => (!shellDots || base.startsWith(".") || !name.startsWith(".")) && re.test(name));
+  return at >= 0 ? basenamePatterns(policy)[at] : undefined;
 }
 
 function listDir(dir: string): string[] | undefined {
@@ -408,6 +430,223 @@ function resolveChild(outer: SimpleCommand): { cmd: SimpleCommand; prog: { name:
   return prog.name === "secrets-axi" ? undefined : { cmd, prog };
 }
 
+/** A Secret File path that reaches a command indirectly; `path` is what the Hint names. */
+interface Source {
+  path: string;
+  pattern: string;
+}
+
+/**
+ * Where Secret File paths flow within one command line. Each simple command is judged alone, so a path one command
+ * names and another reads (`"$f"`, `{}`, `xargs`, `$(...)`) is carried here. Sources are line-wide: order is ignored.
+ */
+interface Flow {
+  /** Variables holding a Secret File path: `f=.env`, `for f in .env*`, `find … | while read f`. */
+  vars: Map<string, Source>;
+  /** Placeholders for a Secret File path: find's `{}`, xargs' `-I R`. */
+  marks: Map<string, Source>;
+  /** Commands that print Secret File paths: `find -name .env`, `ls .env*`. A substitution of one is a path. */
+  producers: Map<SimpleCommand, Source>;
+  /** Commands fed Secret File paths on stdin: later in a pipeline than a producer. */
+  piped: Map<SimpleCommand, Source>;
+  /** `$1`/`$@` hold a Secret File path: `sh -c '…' _ {}`, `xargs sh -c '…'`. */
+  positional?: Source;
+}
+
+const EMPTY_FLOW: Flow = { vars: new Map(), marks: new Map(), producers: new Map(), piped: new Map() };
+
+/** Programs that print the paths they are given; with a Secret File among them, their output names it. */
+const PATH_PRINTERS = new Set(["ls", "echo", "printf", "realpath", "readlink", "basename", "dirname"]);
+const DECLARERS = new Set(["export", "local", "declare", "typeset", "readonly"]);
+
+function taintOf(token: Token, flow: Flow): Source | undefined {
+  if (token.output) return undefined;
+  for (const [mark, source] of flow.marks) if (token.text.includes(mark)) return source;
+  if (token.expands) {
+    for (const [name, source] of flow.vars) if (new RegExp(`\\$\\{?${name}(?![A-Za-z0-9_])`).test(token.text)) return source;
+    if (flow.positional && /\$\{?[0-9@*]/.test(token.text)) return flow.positional;
+  }
+  // `<(find …)` hands the reader a pipe of names, not the names as paths; only `$(…)` and backticks do.
+  if (/^[<>]\(/.test(token.text)) return undefined;
+  for (const [cmd, source] of flow.producers) if (cmd.start >= token.start && cmd.end <= token.end) return source;
+  return undefined;
+}
+
+/** Brace expansion of a word (`.{env,env.local}`), at most `limit` words; `${...}` is not a list. */
+function expandBraces(word: string, limit = 32): string[] {
+  const m = /\{([^{}]*,[^{}]*)\}/.exec(word);
+  if (!m || word[m.index - 1] === "$") return [word];
+  const out: string[] = [];
+  for (const part of m[1]!.split(",")) {
+    for (const w of expandBraces(word.slice(0, m.index) + part + word.slice(m.index + m[0].length), limit)) {
+      if (out.length >= limit) return out;
+      out.push(w);
+    }
+  }
+  return out;
+}
+
+/** The Hint's name for a source: the word itself, or a concrete Policy pattern for a glob (`.env*` → `.env`). */
+function sourcePath(word: string, pattern: string): string {
+  if (!/[*?]/.test(word)) return word;
+  return /[*?/]/.test(pattern) ? word : pattern;
+}
+
+/** The Secret File a word (path, glob, brace list) can name. An all-wildcard name counts only by its real matches. */
+function namedSecret(word: string, policy: Policy, cwd: string, home: string | undefined): Source | undefined {
+  for (const w of expandBraces(word)) {
+    if (w === "" || w.startsWith("-")) continue;
+    const literal = secretFilePattern(w, policy, cwd, home);
+    if (literal) return { path: w, pattern: literal };
+    const glob = globMatch(w, policy, cwd, home, /^[*?]+$/.test(w.replace(/^.*\//, "")));
+    if (glob) return { path: glob.path ?? sourcePath(w, glob.pattern), pattern: glob.pattern };
+  }
+  return undefined;
+}
+
+/** The Secret File a `find` selects by name (`-name '.env*'`, `-path ./x/.env`); find's `*` matches dotfiles. */
+function findSource(cmd: SimpleCommand, index: number, policy: Policy, cwd: string, home: string | undefined): Source | undefined {
+  const words = cmd.tokens.map((t) => t.text);
+  for (let i = index + 1; i < words.length - 1; i++) {
+    if (!FIND_TESTS.has(words[i]!) || /regex$/.test(words[i]!) || words[i - 1] === "!" || words[i - 1] === "-not") continue;
+    const value = words[i]!.startsWith("-i") ? words[i + 1]!.toLowerCase() : words[i + 1]!;
+    // `-path ~/.aws/credentials`: a whole-path test can name a home Secret File that its basename does not.
+    if (value.includes("/")) {
+      const byPath = fullPathSecret(value, policy, cwd, home);
+      if (byPath) return byPath;
+    }
+    const base = value.replace(/^.*\//, "");
+    const pattern = /[*?[]/.test(base) ? sampleMatch(base, policy, false) : secretFilePattern(base, policy, cwd, home);
+    if (pattern) return { path: sourcePath(base, pattern), pattern };
+  }
+  return undefined;
+}
+
+/** A Policy path pattern (`~/.aws/credentials`) a find path test matches; find's `*` crosses `/`. */
+function fullPathSecret(value: string, policy: Policy, cwd: string, home: string | undefined): Source | undefined {
+  const abs = value.startsWith("*") ? value : resolve(cwd, expandHome(value, home));
+  if (!/[*?[]/.test(value)) {
+    const pattern = secretFilePattern(abs, policy, cwd, home);
+    return pattern ? { path: value, pattern } : undefined;
+  }
+  const re = new RegExp(`^${abs.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`);
+  for (const pattern of policy.secretFiles.filter((p) => p.includes("/"))) {
+    const sample = resolve(cwd, expandHome(pattern, home)).replace(/[*?]/g, "x");
+    if (re.test(sample)) return { path: value, pattern };
+  }
+  return undefined;
+}
+
+/** The commands of each `-exec … ;`/`-exec … +` of a find, `{}` included. */
+function execSegments(cmd: SimpleCommand, index: number): SimpleCommand[] {
+  const out: SimpleCommand[] = [];
+  for (let i = index + 1; i < cmd.tokens.length; i++) {
+    if (!FIND_EXEC.has(cmd.tokens[i]!.text)) continue;
+    let j = i + 1;
+    while (j < cmd.tokens.length && cmd.tokens[j]!.text !== ";" && cmd.tokens[j]!.text !== "+") j++;
+    const tokens = cmd.tokens.slice(i + 1, j);
+    if (tokens.length > 0) out.push({ tokens, start: tokens[0]!.start, end: tokens.at(-1)!.end });
+    i = j;
+  }
+  return out;
+}
+
+/** The replacement string of `xargs -I R` / `-J R` / `-i` / `--replace`, or undefined (paths appended). */
+function xargsReplace(words: string[]): string | undefined {
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]!;
+    if (w === "-I" || w === "-J") return words[i + 1];
+    if (/^-[IJ]./.test(w)) return w.slice(2);
+    if (w === "-i" || w === "--replace") return "{}";
+    if (/^-i./.test(w)) return w.slice(2);
+    if (w.startsWith("--replace=")) return w.slice(10);
+  }
+  return undefined;
+}
+
+// Options that take a value; `-t` is a timeout for read but a bare flag for mapfile.
+const READ_VALUED = new Set(["-d", "-p", "-n", "-N", "-t", "-u", "-i"]);
+const MAPFILE_VALUED = new Set(["-d", "-n", "-O", "-s", "-u", "-C", "-c"]);
+
+/** Variables a `read`/`mapfile` fills. */
+function readVars(cmd: SimpleCommand, index: number, program: string): string[] {
+  const words = cmd.tokens.filter((t) => !t.redirect).map((t) => t.text);
+  const names: string[] = [];
+  for (let i = index + 1; i < words.length; i++) {
+    const w = words[i]!;
+    if (w === "-a" && program === "read") names.push(words[++i] ?? "");
+    else if ((program === "read" ? READ_VALUED : MAPFILE_VALUED).has(w)) i++;
+    else if (!w.startsWith("-") && /^[A-Za-z_]\w*$/.test(w)) names.push(w);
+  }
+  return names.length > 0 ? names : [program === "read" ? "REPLY" : "MAPFILE"];
+}
+
+/** Sources and sinks of Secret File paths in a line (see `Flow`). Bounded: two passes, no filesystem walk. */
+function collectFlow(commands: SimpleCommand[], text: string, policy: Policy, cwd: string, home: string | undefined, outer: Flow = EMPTY_FLOW): Flow {
+  const flow: Flow = { vars: new Map(outer.vars), marks: new Map(outer.marks), producers: new Map(), piped: new Map(), ...(outer.positional ? { positional: outer.positional } : {}) };
+  const sorted = [...commands].sort((a, b) => a.start - b.start);
+  // The command right before each one, when a pipe joins them (`a | b`, `a | while read f`, `a | { …; }`).
+  const upstream = new Map<SimpleCommand, SimpleCommand>();
+  for (const b of sorted) {
+    let a: SimpleCommand | undefined;
+    for (const c of sorted) if (c !== b && c.end <= b.start && (!a || c.end > a.end)) a = c;
+    if (a && /^\s*\|&?[\s({]*$/.test(text.slice(a.end, b.start))) upstream.set(b, a);
+  }
+  for (let round = 0; round < 2; round++) {
+    // `while read f; do …; done < <(find . -name .env)`: a producer in a process substitution feeds the line's reads.
+    const procSub = [...flow.producers].find(([p]) => text.slice(p.start - 2, p.start) === "<(")?.[1];
+    for (const cmd of sorted) {
+      const prog = programOf(cmd);
+      const assigns = cmd.tokens.slice(0, prog ? prog.index : cmd.tokens.length);
+      if (prog && DECLARERS.has(prog.name)) assigns.push(...cmd.tokens.slice(prog.index + 1));
+      for (const t of assigns) {
+        const m = /^([A-Za-z_]\w*)=([\s\S]*)$/.exec(t.text);
+        if (!m || t.redirect) continue;
+        const source = taintOf(t, flow) ?? namedSecret(m[2]!, policy, cwd, home);
+        if (source) flow.vars.set(m[1]!, source);
+      }
+      const resolved = resolveChild(cmd);
+      if (!resolved) continue;
+      const { cmd: c, prog: p } = resolved;
+      if (p.name === "find") {
+        const source = findSource(c, p.index, policy, cwd, home);
+        if (source) flow.producers.set(cmd, source);
+      } else if (PATH_PRINTERS.has(p.name)) {
+        const hit = secretTokens(c, policy, cwd, home, p.name, flow)[0];
+        if (hit) flow.producers.set(cmd, { path: hit.path, pattern: hit.pattern });
+      }
+      const up = upstream.get(cmd);
+      const fed = up ? (flow.producers.get(up) ?? flow.piped.get(up)) : undefined;
+      if (fed) flow.piped.set(cmd, fed);
+      if ((p.name === "for" || p.name === "select") && c.tokens[p.index + 2]?.text === "in") {
+        for (const t of c.tokens.slice(p.index + 3)) {
+          const source = taintOf(t, flow) ?? namedSecret(t.text, policy, cwd, home);
+          if (source) {
+            flow.vars.set(c.tokens[p.index + 1]!.text, source);
+            break;
+          }
+        }
+      }
+      if (p.name === "read" || p.name === "mapfile" || p.name === "readarray") {
+        const source = fed ?? procSub;
+        if (source) for (const name of readVars(c, p.index, p.name)) flow.vars.set(name, source);
+      }
+    }
+  }
+  return flow;
+}
+
+/** Judge every command of a line with the line's Flow; the first verdict wins. */
+function judgeLine(text: string, policy: Policy, cwd: string, home: string | undefined, depth: number, outer: Flow): ReturnType<typeof judge> {
+  const commands = parseCommand(text);
+  const flow = collectFlow(commands, text, policy, cwd, home, outer);
+  for (const inner of commands) {
+    const verdict = judge(inner, policy, cwd, home, depth, flow);
+    if (verdict) return verdict;
+  }
+  return undefined;
+}
+
 /** A Secret File read (not by an Allowed Consumer) or a Secret Fetch, or undefined. */
 function judge(
   outer: SimpleCommand,
@@ -415,21 +654,50 @@ function judge(
   cwd: string,
   home: string | undefined,
   depth = 0,
+  flow: Flow = EMPTY_FLOW,
 ): { hits: ReturnType<typeof secretTokens> } | { fetch: string; reader: SimpleCommand } | undefined {
   const resolved = resolveChild(outer);
   if (!resolved) return undefined;
-  const { cmd, prog } = resolved;
-  // `bash -c '<line>'` (also `-lc`, under sudo): the line is judged command by command.
-  const code = SHELLS.has(prog.name) ? shellCode(cmd, prog.index) : undefined;
+  let { cmd } = resolved;
+  const { prog } = resolved;
+  // `… | xargs cat`: the piped paths are cat's arguments (or stand in for `-I R`).
+  let appended: Source | undefined;
+  const fed = flow.piped.get(outer);
+  const xargsAt = cmd.tokens.findIndex((t, i) => i < prog.index && t.text.replace(/^.*\//, "") === "xargs");
+  if (fed && xargsAt >= 0) {
+    const replace = xargsReplace(cmd.tokens.slice(xargsAt + 1, prog.index).map((t) => t.text));
+    if (replace) flow = { ...flow, marks: new Map(flow.marks).set(replace, fed) };
+    else appended = fed;
+  }
+  // `bash -c '<line>'` (also `-lc`, under sudo) and `eval '<line>'`: the line is judged with its own Flow.
+  const code = SHELLS.has(prog.name) ? shellCode(cmd, prog.index) : prog.name === "eval" ? cmd.tokens.slice(prog.index + 1).map((t) => t.text).join(" ") : undefined;
   if (code !== undefined) {
     if (depth > 4) return undefined;
-    for (const inner of parseCommand(code)) {
-      const verdict = judge(inner, policy, cwd, home, depth + 1);
+    // Words after the code are `$0`, `$1`, …: a Secret File path among them reaches the code as `$1`/`$@`.
+    const codeAt = SHELLS.has(prog.name) ? cmd.tokens.findIndex((t, i) => i > prog.index && t.text === code) : cmd.tokens.length;
+    // `sh -c 'cat' < .env`: the shell's own stdin reaches the code.
+    for (const t of cmd.tokens) {
+      if (!t.redirect || t.output) continue;
+      const source = taintOf(t, flow) ?? namedSecret(t.text, policy, cwd, home);
+      if (source) return { hits: [{ token: t, path: source.path, pattern: source.pattern }] };
+    }
+    const args = cmd.tokens.slice(codeAt + 1).filter((t) => !t.redirect);
+    const positional = appended ?? args.map((t) => taintOf(t, { ...flow, positional: undefined }) ?? namedSecret(t.text, policy, cwd, home)).find((s) => s !== undefined);
+    return judgeLine(code, policy, cwd, home, depth + 1, positional ? { ...flow, positional } : flow);
+  }
+  // `find … -exec <cmd> {} ;`: each action is judged as a command, `{}` standing for what find selected.
+  if (prog.name === "find") {
+    const segments = execSegments(cmd, prog.index);
+    const source = findSource(cmd, prog.index, policy, cwd, home);
+    for (const segment of segments) {
+      const verdict = judge(segment, policy, cwd, home, depth + 1, source ? { ...flow, marks: new Map(flow.marks).set("{}", source) } : flow);
       if (verdict) return verdict;
     }
-    return undefined;
+    const inSegment = new Set(segments.flatMap((s) => s.tokens));
+    cmd = { ...cmd, tokens: cmd.tokens.filter((t) => !inSegment.has(t)) };
   }
-  const hits = secretTokens(cmd, policy, cwd, home, prog.name);
+  const hits = secretTokens(cmd, policy, cwd, home, prog.name, flow);
+  if (appended) hits.push({ token: cmd.tokens[prog.index]!, path: appended.path, pattern: appended.pattern });
   if (hits.length > 0) return consumes(cmd, prog.index, prog.name, hits, policy, cwd) ? undefined : { hits };
   const fetch = isFetch(cmd, prog.index, policy);
   return fetch ? { fetch, reader: cmd } : undefined;
@@ -488,6 +756,7 @@ function bash(call: ToolCall, policy: Policy, home: string | undefined): Decisio
   if (command.trim() === "") return { kind: "pass" };
   const commands = parseCommand(command);
   const cwd = call.cwd;
+  const flow = collectFlow(commands, command, policy, cwd, home);
   const readers: SimpleCommand[] = [];
   // Dotenv-shaped Secret Files the command read or sourced: the suggested `run` must load them.
   const envReads: string[] = [];
@@ -505,8 +774,10 @@ function bash(call: ToolCall, policy: Policy, home: string | undefined): Decisio
     // `ssh host '<line>'`: the remote shell runs the line; each of its commands is judged, by name only.
     const remote = outerProg?.name === "ssh" ? sshRemote(outer, outerProg.index) : undefined;
     if (remote) {
-      for (const inner of parseCommand(remote.line)) {
-        const verdict = judge(inner, policy, cwd, home);
+      const remoteCommands = parseCommand(remote.line);
+      const remoteFlow = collectFlow(remoteCommands, remote.line, policy, cwd, home);
+      for (const inner of remoteCommands) {
+        const verdict = judge(inner, policy, cwd, home, 0, remoteFlow);
         if (!verdict) continue;
         readers.push(outer);
         if (!denial) {
@@ -526,7 +797,7 @@ function bash(call: ToolCall, policy: Policy, home: string | undefined): Decisio
     const resolved = resolveChild(outer);
     if (!resolved) continue;
     const { cmd, prog } = resolved;
-    const verdict = judge(cmd, policy, cwd, home);
+    const verdict = judge(outer, policy, cwd, home, 0, flow);
     if (verdict && "hits" in verdict) {
       const hits = verdict.hits;
       readers.push(outer);

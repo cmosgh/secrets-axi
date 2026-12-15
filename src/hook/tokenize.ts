@@ -10,6 +10,8 @@ export interface Token {
   redirect?: boolean;
   /** Target of an output redirection (`> f`, `>> f`, `>| f`): written, not read. */
   output?: boolean;
+  /** Has a `$` the shell expands (unquoted or in double quotes): `'$f'` and `\$f` are text. */
+  expands?: boolean;
   /** Body of a heredoc fed to an interpreter (`python3 - <<EOF`): code, scanned for string literals like `-c` code. */
   heredoc?: boolean;
 }
@@ -36,6 +38,7 @@ function split(text: string, base: number, out: SimpleCommand[], depth: number):
   let cmdStart = 0;
   let cur = "";
   let curStart = -1;
+  let expands = false;
   let redirectNext = false;
   let redirectOut = false;
   // Heredoc delimiters seen on the current line; their bodies start after the next newline and are data, not commands.
@@ -44,7 +47,8 @@ function split(text: string, base: number, out: SimpleCommand[], depth: number):
 
   const flush = (): void => {
     if (curStart < 0) return;
-    tokens.push({ text: cur, start: base + curStart, end: base + i, ...(redirectNext ? { redirect: true, ...(redirectOut ? { output: true } : {}) } : {}) });
+    tokens.push({ text: cur, start: base + curStart, end: base + i, ...(expands ? { expands: true } : {}), ...(redirectNext ? { redirect: true, ...(redirectOut ? { output: true } : {}) } : {}) });
+    expands = false;
     redirectNext = false;
     redirectOut = false;
     cur = "";
@@ -83,6 +87,7 @@ function split(text: string, base: number, out: SimpleCommand[], depth: number):
           const close = matching(text, i + 1);
           split(text.slice(i + 2, close), base + i + 2, out, depth + 1);
           cur += text.slice(i, close + 1);
+          expands = true;
           i = close + 1;
         } else if (text[i] === "`") {
           // Backticks run inside double quotes too: `echo "x `cat .env` y"`.
@@ -92,6 +97,7 @@ function split(text: string, base: number, out: SimpleCommand[], depth: number):
           cur += text.slice(i, endQ + 1);
           i = endQ + 1;
         } else {
+          if (text[i] === "$") expands = true;
           cur += text[i];
           i++;
         }
@@ -105,11 +111,13 @@ function split(text: string, base: number, out: SimpleCommand[], depth: number):
       i += 2;
       continue;
     }
-    if (two === "$(") {
+    // Process substitution `<(cmd)`/`>(cmd)` runs a command like `$(cmd)`.
+    if (two === "$(" || two === "<(" || two === ">(") {
       begin();
       const close = matching(text, i + 1);
       split(text.slice(i + 2, close), base + i + 2, out, depth + 1);
       cur += text.slice(i, close + 1);
+      expands ||= two === "$(";
       i = close + 1;
       continue;
     }
@@ -122,7 +130,9 @@ function split(text: string, base: number, out: SimpleCommand[], depth: number):
       i = endQ + 1;
       continue;
     }
-    if (c === "(" || c === ")" || c === "{" || c === "}") {
+    // `{`/`}` group only as words of their own; inside a word they are text (`${f}`, `.{env,key}`, find's `{}`).
+    const braceText = (c === "{" && (curStart >= 0 || (i + 1 < text.length && !/\s/.test(text[i + 1]!)))) || (c === "}" && curStart >= 0);
+    if (!braceText && (c === "(" || c === ")" || c === "{" || c === "}")) {
       // Subshell and group delimiters: a boundary, not a token.
       if (curStart >= 0 && cur !== "") flush();
       else curStart = -1;
@@ -174,6 +184,7 @@ function split(text: string, base: number, out: SimpleCommand[], depth: number):
       continue;
     }
     begin();
+    if (c === "$") expands = true;
     cur += c;
     i++;
   }
@@ -262,7 +273,7 @@ const WRAPPERS: Record<string, string[]> = {
   nice: ["-n", "--adjustment"],
   builtin: [],
   timeout: ["-s", "-k", "--signal", "--kill-after"],
-  xargs: ["-I", "-n", "-P", "-d", "-L", "-s", "-E", "-a"],
+  xargs: ["-I", "-J", "-R", "-n", "-P", "-d", "-L", "-s", "-E", "-a"],
   caffeinate: ["-t", "-w"],
   stdbuf: ["-i", "-o", "-e"],
   unbuffer: [],
