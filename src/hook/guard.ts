@@ -675,6 +675,12 @@ function judge(
     if (depth > 4) return undefined;
     // Words after the code are `$0`, `$1`, …: a Secret File path among them reaches the code as `$1`/`$@`.
     const codeAt = SHELLS.has(prog.name) ? cmd.tokens.findIndex((t, i) => i > prog.index && t.text === code) : cmd.tokens.length;
+    // `sh -c 'cat' < .env`: the shell's own stdin reaches the code.
+    for (const t of cmd.tokens) {
+      if (!t.redirect || t.output) continue;
+      const source = taintOf(t, flow) ?? namedSecret(t.text, policy, cwd, home);
+      if (source) return { hits: [{ token: t, path: source.path, pattern: source.pattern }] };
+    }
     const args = cmd.tokens.slice(codeAt + 1).filter((t) => !t.redirect);
     const positional = appended ?? args.map((t) => taintOf(t, { ...flow, positional: undefined }) ?? namedSecret(t.text, policy, cwd, home)).find((s) => s !== undefined);
     return judgeLine(code, policy, cwd, home, depth + 1, positional ? { ...flow, positional } : flow);

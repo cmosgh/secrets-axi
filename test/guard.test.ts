@@ -467,6 +467,9 @@ describe("Secret File paths that reach a reader indirectly", () => {
     "find /home/u/.aws -path /home/u/.aws/credentials -exec cat {} +",
     "find ~ -path '*/.aws/credentials' -exec cat {} +",
     "find ~/.ssh -path '*/id_*' | xargs cat",
+    "f=.env; sh -c 'cat \"$@\"' _ < \"$f\"",
+    "sh -c 'cat' < .env",
+    "eval cat < .env.local",
   ])("denies %s", (command) => {
     const d = bash(command);
     expect(d.kind).toBe("deny");
@@ -496,6 +499,7 @@ describe("Secret File paths that reach a reader indirectly", () => {
     "f=.env; cat '$f'",
     "f=.env; cat \\$f",
     "sh -c 'echo \"$1\"' _ .env",
+    "sh -c 'cat' < input.txt > .env.out",
   ])("passes %s", (command) => {
     expect(bash(command).kind).toBe("pass");
   });
